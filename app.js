@@ -121,6 +121,11 @@ function fallbackValue(value, fallback) {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback;
 }
 
+function formatPrice(product, value) {
+  const symbol = product?.currencySymbol || ({ KRW: '₩', USD: '$', JPY: '¥', CNY: '¥' }[product?.currency] || '¥');
+  return `${symbol}${value}`;
+}
+
 function normalizeDirection(direction, index) {
   const fallback = starterDirections[index] || starterDirections[0];
   const result = {
@@ -146,8 +151,12 @@ function normalizeGeneratedDirections(payload) {
   return candidate.slice(0, 5).map((direction, index) => normalizeDirection(direction, index));
 }
 
-function normalizeAuditNumber(value) {
-  return String(value || '').replace(',', '.');
+function normalizeAuditNumbers(value) {
+  const raw = String(value ?? '').replace(/,/g, '');
+  const forms = new Set([raw]);
+  const numeric = Number(raw);
+  if (Number.isFinite(numeric)) forms.add(String(numeric));
+  return [...forms];
 }
 
 function getLiveWarnings(direction, directionIndex) {
@@ -161,7 +170,7 @@ function getLiveWarnings(direction, directionIndex) {
     ...(product.variants || []).flatMap((group) => [group.name, ...(group.values || [])]),
     product.price, product.originalPrice, product.stockTotal
   ].filter((item) => item !== null && item !== undefined).join(' ').toLowerCase();
-  const knownNumbers = new Set((corpus.match(/\d+(?:[.,]\d+)?/g) || []).map(normalizeAuditNumber));
+  const knownNumbers = new Set((corpus.match(/\d+(?:[.,]\d+)?/g) || []).flatMap(normalizeAuditNumbers));
   const riskyRules = [
     { type: 'unsupported_claim', regex: /(销量第一|全网第一|全网最低|唯一|绝对|百分百|100%|零风险|保证有效|保证瘦|冠军|权威认证|明星同款|达人推荐|专利|医生推荐|官方认证|ランキング1位|売上no\.?1|唯一|絶対|必ず|100%|保証|認証|特許|医師推薦|公式)/i, message: '绝对化、认证或背书表达需要来源。' },
     { type: 'fake_scarcity', regex: /(库存仅剩|只剩\s*\d+|最后\s*\d+|马上售罄|倒计时|限量发售|即将售罄|残りわずか|残り\s*\d+|完売間近|カウントダウン)/i, message: '稀缺或倒计时表达需要实时依据。' },
@@ -176,7 +185,7 @@ function getLiveWarnings(direction, directionIndex) {
         if (match) liveWarnings.push({ language, field, type: rule.type, message: rule.message, excerpt: match[0] });
       });
       (text.match(/\d+(?:[.,]\d+)?/g) || []).forEach((value) => {
-        if (!knownNumbers.has(normalizeAuditNumber(value))) liveWarnings.push({ language, field, type: 'unsupported_number', message: `数字“${value}”未在商品页事实中找到，请核对来源。`, excerpt: value });
+        if (!normalizeAuditNumbers(value).some((number) => knownNumbers.has(number))) liveWarnings.push({ language, field, type: 'unsupported_number', message: `数字“${value}”未在商品页事实中找到，请核对来源。`, excerpt: value });
       });
     });
   });
@@ -348,7 +357,7 @@ function applyProductFacts(product) {
   badge.innerHTML = '<span>✓</span> 资料已整理';
   const tags = [];
   (manual?.sellingPoints || product.sellingPoints || []).slice(0, 8).forEach((point) => tags.push({ label: point, detail: true }));
-  if (product.price) tags.push({ label: `页面价格 ¥${product.price}` });
+  if (product.price) tags.push({ label: `页面价格 ${formatPrice(product, product.price)}` });
   if (product.colors?.length) tags.push({ label: `${product.colors.length} 色可选` });
   if (product.sizes?.length) tags.push({ label: `${product.sizes.length} 个尺码` });
   if (product.promotionText) tags.push({ label: '商品页促销已读取' });
@@ -367,9 +376,9 @@ function applyProductFacts(product) {
     const priceLine = document.createElement('div');
     priceLine.className = 'promotion-price-line';
     if (product.originalPrice && product.originalPrice !== product.price) {
-      priceLine.innerHTML = `原价 <s>¥${product.originalPrice}</s> · 当前价 <strong>¥${product.price || product.originalPrice}</strong>`;
+      priceLine.innerHTML = `原价 <s>${formatPrice(product, product.originalPrice)}</s> · 当前价 <strong>${formatPrice(product, product.price || product.originalPrice)}</strong>`;
     } else {
-      priceLine.innerHTML = `当前价 <strong>¥${product.price || product.originalPrice}</strong>`;
+      priceLine.innerHTML = `当前价 <strong>${formatPrice(product, product.price || product.originalPrice)}</strong>`;
     }
     promotion.appendChild(priceLine);
   }

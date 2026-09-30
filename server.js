@@ -200,6 +200,7 @@ async function fetchProductFacts(productUrl) {
     const html = await response.text();
     if (/location\.(?:replace|href)\s*=\s*['"][^'"]*\/oops|captcha|access denied/i.test(html)) return null;
     const info = extractWindowJson(html, 'sinfo');
+    const currencyInfo = extractWindowJson(html, 'ShopPlus.currency') || {};
     const titleMatch = html.match(/<title[^>]*>([^<]*)<\/title>/i);
     const title = info?.title || htmlToText(titleMatch?.[1] || '');
     const promotionText = htmlToText(info?.promotionWord || '').slice(0, 1200);
@@ -220,7 +221,8 @@ async function fetchProductFacts(productUrl) {
       title,
       price: currentPrice,
       originalPrice,
-      currency: 'JPY',
+      currency: currencyInfo.code || 'JPY',
+      currencySymbol: currencyInfo.symbol || (currencyInfo.code === 'KRW' ? '₩' : currencyInfo.code === 'USD' ? '$' : '¥'),
       colors: [...new Set(colors)].slice(0, 8),
       sizes: [...new Set(sizes)].slice(0, 8),
       variants: extractVariantGroups(optionGroups),
@@ -290,6 +292,14 @@ function normalizeAuditText(value) {
     .replace(/[，。！？、；："“”‘’（）()【】\[\]{}<>《》·•\s]/g, '');
 }
 
+function numericForms(value) {
+  const raw = String(value ?? '').replace(/,/g, '');
+  const forms = new Set([raw]);
+  const numeric = Number(raw);
+  if (Number.isFinite(numeric)) forms.add(String(numeric));
+  return forms;
+}
+
 function collectFactCorpus(pageFacts) {
   const sources = [
     pageFacts?.title,
@@ -309,7 +319,7 @@ function collectFactCorpus(pageFacts) {
 
 function auditDirections(directions, pageFacts) {
   const corpus = collectFactCorpus(pageFacts);
-  const knownNumbers = new Set((corpus.match(/\d+(?:[.,]\d+)?/g) || []).map((value) => value.replace(',', '.')));
+  const knownNumbers = new Set((corpus.match(/\d+(?:[.,]\d+)?/g) || []).flatMap((value) => [...numericForms(value)]));
   const riskyPatterns = [
     { type: 'unsupported_claim', regex: /(销量第一|全网第一|全网最低|唯一|绝对|百分百|100%|零风险|保证有效|保证瘦|冠军|权威认证|明星同款|达人推荐|专利|医生推荐|官方认证|ランキング1位|売上no\.?1|唯一|絶対|必ず|100%|保証|認証|特許|医師推薦|公式)/i, message: '含有绝对化、认证或背书表达，商品页未提供对应证据。' },
     { type: 'fake_scarcity', regex: /(库存仅剩|只剩\s*\d+|最后\s*\d+|马上售罄|倒计时|限量发售|即将售罄|残りわずか|残り\s*\d+|完売間近|カウントダウン)/i, message: '含有稀缺或倒计时表达，请确认页面确实存在实时依据。' },
@@ -329,8 +339,8 @@ function auditDirections(directions, pageFacts) {
         });
         const numbers = text.match(/\d+(?:[.,]\d+)?/g) || [];
         numbers.forEach((value) => {
-          const normalized = value.replace(',', '.');
-          if (!knownNumbers.has(normalized)) {
+          const matched = [...numericForms(value)];
+          if (!matched.some((normalized) => knownNumbers.has(normalized))) {
             warnings.push({ directionIndex, code: String(direction?.code || '').padStart(2, '0'), language, field, type: 'unsupported_number', message: `数字“${value}”未在商品页事实中找到，请核对来源。`, excerpt: value });
           }
         });
