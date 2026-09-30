@@ -116,6 +116,22 @@ const starterDirections = JSON.parse(JSON.stringify(directionData));
 const qs = (selector, root = document) => root.querySelector(selector);
 const qsa = (selector, root = document) => [...root.querySelectorAll(selector)];
 const state = { direction: 0, guard: true, hasProject: false, product: null, audit: null, manualFacts: null };
+const directionTabSets = {
+  cod: [['结果暴击', '先砸结果'], ['痛点质问', '直接拦截'], ['现场实测', '动作证明'], ['场景冲突', '代入痛点'], ['价格反杀', '优惠先说']],
+  default: [['种草安利', '自然推荐'], ['痛点转化', '问题切入'], ['专业测评', '数据支撑'], ['生活方式', '场景叙事'], ['限时促销', '行动优先']]
+};
+
+function refreshDirectionTabs(tone = qs('#toneSelect')?.value) {
+  const labels = directionTabSets[tone === 'cod' ? 'cod' : 'default'];
+  qsa('.direction-tab').forEach((tab, index) => {
+    const label = labels[index];
+    if (!label) return;
+    const title = tab.querySelector('span:not(.tab-number)');
+    const subtitle = tab.querySelector('small');
+    if (title) title.textContent = label[0];
+    if (subtitle) subtitle.textContent = label[1];
+  });
+}
 
 function fallbackValue(value, fallback) {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback;
@@ -577,7 +593,10 @@ qs('#durationSelect').addEventListener('change', (event) => {
 });
 
 ['marketSelect', 'platformSelect', 'toneSelect'].forEach((id) => {
-  qs(`#${id}`).addEventListener('change', (event) => showToast(`已更新${event.target.options[event.target.selectedIndex].text}`));
+  qs(`#${id}`).addEventListener('change', (event) => {
+    if (id === 'toneSelect') refreshDirectionTabs(event.target.value);
+    showToast(`已更新${event.target.options[event.target.selectedIndex].text}`);
+  });
 });
 
 document.addEventListener('keydown', (event) => {
@@ -596,5 +615,6 @@ function updateCurrentDate() {
 }
 
 clearProject();
+refreshDirectionTabs();
 updateCurrentDate();
 loadModelConfig();
