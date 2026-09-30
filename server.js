@@ -1,0 +1,525 @@
+const http = require('node:http');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { URL } = require('node:url');
+
+function readEnvFile() {
+  const filePath = path.join(__dirname, '.env');
+  return fs.readFile(filePath, 'utf8')
+    .then((contents) => Object.fromEntries(contents
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith('#') && line.includes('='))
+      .map((line) => {
+        const separator = line.indexOf('=');
+        return [line.slice(0, separator).trim(), line.slice(separator + 1).trim().replace(/^['"]|['"]$/g, '')];
+      })))
+    .catch(() => ({}));
+}
+
+const env = {};
+const envPromise = readEnvFile().then((values) => Object.assign(env, values));
+const productCache = new Map();
+const PRODUCT_CACHE_TTL = 5 * 60 * 1000;
+const skillFilePath = path.resolve(__dirname, 'skills', 'scriptroom-cod-direct-response', 'SKILL.md');
+const skillInstructionsPromise = fs.readFile(skillFilePath, 'utf8')
+  .then((contents) => contents.replace(/^---[\s\S]*?---\s*/u, '').trim())
+  .catch(() => '使用事实优先的 COD 直效口播结构，输出五个差异化方向。');
+
+function getConfig() {
+  const baseUrl = (process.env.MODEL_BASE_URL || env.MODEL_BASE_URL || '').replace(/\/+$/, '');
+  const apiKey = process.env.MODEL_API_KEY || env.MODEL_API_KEY || '';
+  const model = process.env.MODEL_NAME || env.MODEL_NAME || 'deepseek-v4.1-flash';
+  return { baseUrl, apiKey, model };
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body)
+  });
+  res.end(body);
+}
+
+function readRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 1_000_000) reject(new Error('请求体过大'));
+    });
+    req.on('end', () => resolve(body));
+    req.on('error', reject);
+  });
+}
+
+function htmlToText(value) {
+  return String(value || '')
+    .replace(/<!--[^]*?-->/g, ' ')
+    .replace(/<script[^>]*>[^]*?<\/script>/gi, ' ')
+    .replace(/<style[^>]*>[^]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&#x27;/gi, "'")
+    .replace(/&times;/gi, '×')
+    .replace(/&plusmn;/gi, '±')
+    .replace(/&zwj;/gi, '')
+    .replace(/&bull;/gi, '•')
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
+    .replace(/&#x([\da-f]+);/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
+    .replace(/\\s+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractPromotionPoints(markup) {
+  const source = String(markup || '');
+  if (!source) return [];
+  const points = [];
+  const add = (value) => {
+    const text = htmlToText(value).replace(/^[-•·]+\s*/, '').trim();
+    if (text.length < 8 || text.length > 420) return;
+    if (!points.some((point) => point === text || point.includes(text) || text.includes(point))) points.push(text);
+  };
+  const headline = source.match(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/i);
+  const authority = source.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+  if (headline) add(headline[1]);
+  if (authority) add(authority[1]);
+  for (const match of source.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi)) add(match[1]);
+  return points.slice(0, 8);
+}
+
+function extractPromotionHighlights(markup) {
+  const source = String(markup || '');
+  if (!source) return [];
+  const highlights = [];
+  const add = (value) => {
+    const text = htmlToText(value).replace(/^[-•·]+\s*/, '').trim();
+    if (text.length < 4 || text.length > 260) return;
+    if (!highlights.some((item) => item === text || item.includes(text) || text.includes(item))) highlights.push(text);
+  };
+  const keyword = /(送料無料|送料|配送|返品|交換|返金|期間限定|残りわずか|特別大放出|限界価格|セール|优惠|满减|折扣|免邮)/i;
+  for (const match of source.matchAll(/<([a-z][\w-]*)[^>]*>([^<>]*(?:<[^>]+>[^<>]*)?[^<>]*)<\/\1>/gi)) {
+    if (keyword.test(match[2])) add(match[2]);
+  }
+  return highlights.slice(0, 10);
+}
+
+function extractVariantGroups(optionGroups) {
+  return optionGroups
+    .filter((group) => group && (group.name || group.originName))
+    .map((group) => ({
+      name: group.name || group.originName,
+      values: [...new Set((group.values || []).map((item) => item?.name).filter(Boolean))].slice(0, 30)
+    }))
+    .filter((group) => group.values.length);
+}
+
+function extractPromotionRules(items) {
+  const now = Date.now();
+  return (Array.isArray(items) ? items : []).map((item) => {
+    const start = item?.start || '';
+    const end = item?.end || '';
+    const startTime = Date.parse(start);
+    const endTime = Date.parse(end);
+    const visible = item?.isVisible !== 0;
+    let status = 'active';
+    if (!visible) status = 'hidden';
+    else if (Number.isFinite(startTime) && now < startTime) status = 'upcoming';
+    else if (Number.isFinite(endTime) && now > endTime + 24 * 60 * 60 * 1000) status = 'expired';
+    return {
+      name: item?.name || '',
+      description: item?.desc || '',
+      type: item?.distype || '',
+      value: item?.value ?? null,
+      reach: item?.reach || '',
+      start,
+      end,
+      visible,
+      status
+    };
+  }).filter((item) => item.name || item.description || item.value !== null);
+}
+
+function extractWindowJson(html, variableName) {
+  const marker = `window.${variableName}`;
+  const startAt = html.indexOf(marker);
+  if (startAt < 0) return null;
+  const objectStart = html.indexOf('{', startAt);
+  if (objectStart < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = objectStart; index < html.length; index += 1) {
+    const char = html[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') { inString = true; continue; }
+    if (char === '{') depth += 1;
+    if (char === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        try { return JSON.parse(html.slice(objectStart, index + 1)); } catch { return null; }
+      }
+    }
+  }
+  return null;
+}
+
+async function fetchProductFacts(productUrl) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(productUrl);
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) return null;
+    if (['localhost', '127.0.0.1', '0.0.0.0'].includes(parsedUrl.hostname)) return null;
+  } catch {
+    return null;
+  }
+  const cacheKey = parsedUrl.toString();
+  const cached = productCache.get(cacheKey);
+  if (cached && Date.now() - cached.createdAt < PRODUCT_CACHE_TTL) return cached.value;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  try {
+    const response = await fetch(parsedUrl, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 Scriptroom/1.0' }
+    });
+    if (!response.ok) return null;
+    const html = await response.text();
+    if (/location\.(?:replace|href)\s*=\s*['"][^'"]*\/oops|captcha|access denied/i.test(html)) return null;
+    const info = extractWindowJson(html, 'sinfo');
+    const titleMatch = html.match(/<title[^>]*>([^<]*)<\/title>/i);
+    const title = info?.title || htmlToText(titleMatch?.[1] || '');
+    const promotionText = htmlToText(info?.promotionWord || '').slice(0, 1200);
+    const sellingPoints = extractPromotionPoints(info?.promotionWord || '');
+    const promotionHighlights = extractPromotionHighlights(info?.promotionWord || '');
+    const optionGroups = Array.isArray(info?.options) ? info.options : [];
+    const colors = optionGroups.find((group) => /color|カラー|颜色/i.test(`${group?.name || ''}${group?.originName || ''}`))?.values?.map((item) => item.name).filter(Boolean) || [];
+    const sizes = optionGroups.find((group) => /size|サイズ|尺码/i.test(`${group?.name || ''}${group?.originName || ''}`))?.values?.map((item) => item.name).filter(Boolean) || [];
+    const skus = Array.isArray(info?.skus) ? info.skus : [];
+    const stockTotal = skus.reduce((total, sku) => total + (Number(sku?.stock) || 0), 0);
+    const originalPrice = Number(info?.price || info?.originPrice || 0) || null;
+    const currentPrice = Number(info?.finalPrice || info?.originFinalPrice || originalPrice || 0) || null;
+    const facts = {
+      url: parsedUrl.toString(),
+      hostname: parsedUrl.hostname,
+      productId: info?.id || null,
+      categoryId: info?.productCategoryId || null,
+      title,
+      price: currentPrice,
+      originalPrice,
+      currency: 'JPY',
+      colors: [...new Set(colors)].slice(0, 8),
+      sizes: [...new Set(sizes)].slice(0, 8),
+      variants: extractVariantGroups(optionGroups),
+      skuCount: skus.length,
+      stockTotal,
+      sellingPoints,
+      promotionRules: extractPromotionRules(info?.promotion),
+      promotionHighlights,
+      image: info?.image || null,
+      ruleImages: (info?.ruleImages || []).map((item) => item?.image).filter(Boolean).slice(0, 8),
+      promotionText
+    };
+    if (!facts.title || facts.title.length < 2) return null;
+    if (productCache.size >= 50) productCache.delete(productCache.keys().next().value);
+    productCache.set(cacheKey, { createdAt: Date.now(), value: facts });
+    return facts;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function parseModelJson(content) {
+  if (!content || typeof content !== 'string') return null;
+  const candidates = [content.trim()];
+  const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced) candidates.push(fenced[1].trim());
+  const start = content.indexOf('{');
+  const end = content.lastIndexOf('}');
+  if (start >= 0 && end > start) candidates.push(content.slice(start, end + 1));
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+      // Try the next common JSON wrapper.
+    }
+  }
+  return null;
+}
+
+function normalizeAuditText(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[，。！？、；："“”‘’（）()【】\[\]{}<>《》·•\s]/g, '');
+}
+
+function collectFactCorpus(pageFacts) {
+  const sources = [
+    pageFacts?.title,
+    pageFacts?.promotionText,
+    ...(pageFacts?.sellingPoints || []),
+    ...(pageFacts?.promotionHighlights || []),
+    ...(pageFacts?.promotionRules || []).flatMap((rule) => [rule.name, rule.description, rule.value, rule.reach, rule.start, rule.end]),
+    ...(pageFacts?.colors || []),
+    ...(pageFacts?.sizes || []),
+    ...(pageFacts?.variants || []).flatMap((group) => [group.name, ...(group.values || [])]),
+    pageFacts?.price,
+    pageFacts?.originalPrice,
+    pageFacts?.stockTotal
+  ];
+  return normalizeAuditText(sources.filter((item) => item !== null && item !== undefined).join(' '));
+}
+
+function auditDirections(directions, pageFacts) {
+  const corpus = collectFactCorpus(pageFacts);
+  const knownNumbers = new Set((corpus.match(/\d+(?:[.,]\d+)?/g) || []).map((value) => value.replace(',', '.')));
+  const riskyPatterns = [
+    { type: 'unsupported_claim', regex: /(销量第一|全网第一|全网最低|唯一|绝对|百分百|100%|零风险|保证有效|保证瘦|冠军|权威认证|明星同款|达人推荐|专利|医生推荐|官方认证|ランキング1位|売上no\.?1|唯一|絶対|必ず|100%|保証|認証|特許|医師推薦|公式)/i, message: '含有绝对化、认证或背书表达，商品页未提供对应证据。' },
+    { type: 'fake_scarcity', regex: /(库存仅剩|只剩\s*\d+|最后\s*\d+|马上售罄|倒计时|限量发售|即将售罄|残りわずか|残り\s*\d+|完売間近|カウントダウン)/i, message: '含有稀缺或倒计时表达，请确认页面确实存在实时依据。' },
+    { type: 'cod_claim', regex: /(货到付款|cash\s*on\s*delivery|\bcod\b|代金引換|後払い)/i, message: '含有 COD/货到付款承诺，只有页面明确支持时才能使用。' }
+  ];
+  const fields = ['hook', 'pain', 'intro', 'proof', 'promotion', 'cta'];
+  const warnings = [];
+  const safeDirections = Array.isArray(directions) ? directions : [];
+  safeDirections.forEach((direction, directionIndex) => {
+    ['cn', 'jp'].forEach((language) => {
+      fields.forEach((field) => {
+        const text = String(direction?.[language]?.[field] || '');
+        if (!text) return;
+        riskyPatterns.forEach((rule) => {
+          const match = text.match(rule.regex);
+          if (match) warnings.push({ directionIndex, code: String(direction?.code || '').padStart(2, '0'), language, field, type: rule.type, message: rule.message, excerpt: match[0] });
+        });
+        const numbers = text.match(/\d+(?:[.,]\d+)?/g) || [];
+        numbers.forEach((value) => {
+          const normalized = value.replace(',', '.');
+          if (!knownNumbers.has(normalized)) {
+            warnings.push({ directionIndex, code: String(direction?.code || '').padStart(2, '0'), language, field, type: 'unsupported_number', message: `数字“${value}”未在商品页事实中找到，请核对来源。`, excerpt: value });
+          }
+        });
+      });
+    });
+  });
+  const uniqueWarnings = warnings.filter((warning, index, list) => list.findIndex((item) => item.directionIndex === warning.directionIndex && item.language === warning.language && item.field === warning.field && item.type === warning.type && item.excerpt === warning.excerpt) === index);
+  const byDirection = safeDirections.map((direction, directionIndex) => uniqueWarnings.filter((warning) => warning.directionIndex === directionIndex));
+  return {
+    summary: {
+      directionCount: safeDirections.length,
+      warningCount: uniqueWarnings.length,
+      cleanDirectionCount: byDirection.filter((items) => items.length === 0).length,
+      factCount: [pageFacts?.title, ...(pageFacts?.sellingPoints || []), ...(pageFacts?.promotionHighlights || []), pageFacts?.price, pageFacts?.originalPrice, pageFacts?.stockTotal].filter(Boolean).length
+    },
+    directions: byDirection.map((items, index) => ({ code: String(safeDirections[index]?.code || '').padStart(2, '0'), warnings: items }))
+  };
+}
+
+function buildPrompt(input) {
+  const facts = input.facts || {};
+  const settings = input.settings || {};
+  const pageFacts = input.pageFacts || {};
+  const activePromotions = (pageFacts.promotionRules || []).filter((rule) => rule.status === 'active');
+  const inactivePromotions = (pageFacts.promotionRules || []).filter((rule) => rule.status !== 'active');
+  const factGuard = settings.factGuard !== false;
+  const skillInstructions = input.skillInstructions || '';
+  const toneGuidance = settings.tone === 'cod'
+    ? 'COD 强转化模式：前 3 秒用具体结果或强问题拦截滑走；按“痛点放大→核心卖点→价格锚点→真实优惠/保障→立即行动”推进。短句、口语化、强动词，明确告诉用户现在点击、查看、选择或下单。只有商品页明确写出的限时、库存、免邮、退换货才能使用；页面没有写货到付款时，不得擅自声称支持 COD 付款。'
+    : settings.tone === 'sharp'
+      ? '强钩子转化模式：优先使用具体痛点、对比和明确 CTA，价格与优惠必须来自商品资料，不得制造虚假稀缺。'
+      : settings.tone === 'expert'
+        ? '专业测评模式：先讲结构和参数，再讲实际穿着收益，避免夸张承诺。'
+        : '自然种草模式：保持真实、生活化和有画面感，CTA 清晰但不过度夸张。';
+  return `请为跨境电商短视频生成 5 组可直接拍摄的双语口播文案。\n\n` +
+    `已加载 Scriptroom 专用文案 Skill，请严格执行以下规则：\n${skillInstructions.slice(0, 9000)}\n\n` +
+    `商品链接：${input.productUrl || '未提供'}\n` +
+    `商品名称：${facts.productName || '未提供'}\n` +
+    `${facts.manual ? '人工补充卖点（需核验）' : '已确认卖点'}：${(facts.sellingPoints || []).join('；') || '未提供'}\n` +
+    `人工补充促销信息（需核验）：${facts.promotion || '未提供'}\n` +
+    `商品页标题：${pageFacts.title || '未读取'}\n` +
+    `商品页商品编号：${pageFacts.productId || '未读取'}\n` +
+    `商品页价格：${pageFacts.price ? `${pageFacts.price} ${pageFacts.currency || ''}` : '未读取'}\n` +
+    `商品页原价：${pageFacts.originalPrice ? `${pageFacts.originalPrice} ${pageFacts.currency || ''}` : '未读取'}\n` +
+    `商品页颜色：${(pageFacts.colors || []).join('、') || '未读取'}\n` +
+    `商品页规格：${(pageFacts.variants || []).map((group) => `${group.name}: ${group.values.join('、')}`).join('；') || '未读取'}\n` +
+    `商品页库存：${pageFacts.stockTotal || '未读取'}（${pageFacts.skuCount || 0} 个 SKU）\n` +
+    `商品页核心卖点：${(pageFacts.sellingPoints || []).join('；') || '未读取'}\n` +
+    `商品页当前有效促销活动：${JSON.stringify(activePromotions)}\n` +
+    `商品页非当前活动（不得当作现行优惠宣传）：${JSON.stringify(inactivePromotions)}\n` +
+    `商品页促销亮点：${(pageFacts.promotionHighlights || []).join('；') || '未读取'}\n` +
+    `商品页促销原文（仅作事实参考）：${(pageFacts.promotionText || '').slice(0, 600) || '未读取'}\n` +
+    `投放市场：${settings.market || 'jp'}\n` +
+    `平台：${settings.platform || 'tiktok'}\n` +
+    `时长：${settings.duration || '45'} 秒\n` +
+    `语气：${settings.tone || 'natural'}\n\n` +
+    `文案策略：${toneGuidance}\n` +
+    `若促销规则已结束、未开始或不可见，不得使用“现在”“限时”等当前优惠说法；促销亮点原文也需要结合活动状态核验。\n` +
+    `${factGuard ? '事实约束已开启：不得编造销量、认证、奖项、达人背书、排名、用户比例或商品资料中没有的效果。' : '允许适度发挥表达，但不得虚构具体认证、奖项、排名、销量或用户数据。'}\n` +
+    `每组都要有 title、desc、audience，以及 cn 和 jp 两个对象；每个语言对象必须包含 hook、pain、intro、proof、promotion、cta 六个字段。\n` +
+    `只返回严格 JSON，不要 Markdown，不要解释文字。格式如下：\n` +
+    `{"directions":[{"code":"01","title":"种草安利型","desc":"一句话描述","audience":"目标人群","angle":"核心角度","cn":{"hook":"","pain":"","intro":"","proof":"","promotion":"","cta":""},"jp":{"hook":"","pain":"","intro":"","proof":"","promotion":"","cta":""}}]}`;
+}
+
+async function inspectProduct(req, res) {
+  let input;
+  try {
+    input = JSON.parse(await readRequestBody(req));
+  } catch (error) {
+    sendJson(res, 400, { error: error.message || '请求格式错误' });
+    return;
+  }
+  if (!input?.productUrl || !/^https?:\/\//i.test(input.productUrl)) {
+    sendJson(res, 400, { error: '请提供有效的商品链接' });
+    return;
+  }
+  const product = await fetchProductFacts(input.productUrl);
+  if (!product) {
+    sendJson(res, 422, { error: '商品页暂时无法读取，请检查链接或稍后重试' });
+    return;
+  }
+  sendJson(res, 200, { product });
+}
+
+async function generateScripts(req, res) {
+  const config = getConfig();
+  if (!config.baseUrl || !config.apiKey) {
+    sendJson(res, 503, { error: '服务端模型配置不完整，请检查 .env' });
+    return;
+  }
+  let input;
+  try {
+    input = JSON.parse(await readRequestBody(req));
+  } catch (error) {
+    sendJson(res, 400, { error: error.message || '请求格式错误' });
+    return;
+  }
+
+  const pageFacts = await fetchProductFacts(input.productUrl);
+  const skillInstructions = await skillInstructionsPromise;
+  const promptInput = { ...input, pageFacts, skillInstructions };
+  const upstreamUrl = `${config.baseUrl}/chat/completions`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 90000);
+  try {
+    const upstream = await fetch(upstreamUrl, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.apiKey}`
+      },
+      body: JSON.stringify({
+        model: config.model,
+        temperature: 0.5,
+        reasoning_effort: 'low',
+        max_tokens: 10000,
+        stream: false,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: '你是事实优先的跨境电商短视频文案编辑，擅长中文和日语本地化。' },
+          { role: 'user', content: buildPrompt(promptInput) }
+        ]
+      })
+    });
+    const rawText = await upstream.text();
+    let upstreamPayload;
+    try { upstreamPayload = JSON.parse(rawText); } catch { upstreamPayload = { raw: rawText }; }
+    if (!upstream.ok) {
+      const detail = upstreamPayload?.error?.message || upstreamPayload?.message || `上游服务返回 ${upstream.status}`;
+      sendJson(res, 502, { error: detail });
+      return;
+    }
+    const message = upstreamPayload?.choices?.[0]?.message || {};
+    const content = message.content || upstreamPayload?.choices?.[0]?.text || message.reasoning_content || '';
+    const parsed = parseModelJson(content);
+    if (!parsed?.directions || !Array.isArray(parsed.directions)) {
+      sendJson(res, 502, { error: '模型返回的内容不是约定的文案 JSON', raw: content.slice(0, 1200) });
+      return;
+    }
+    const audit = auditDirections(parsed.directions, pageFacts);
+    sendJson(res, 200, { model: config.model, skill: 'scriptroom-cod-direct-response', directions: parsed.directions, product: pageFacts, audit });
+  } catch (error) {
+    const detail = error.name === 'AbortError' ? '模型服务响应超时' : (error.message || '网络错误');
+    sendJson(res, 502, { error: `无法连接模型服务：${detail}` });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+const mimeTypes = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml'
+};
+
+async function serveStatic(req, res, requestUrl) {
+  const requested = requestUrl.pathname === '/' ? '/index.html' : requestUrl.pathname;
+  const filePath = path.resolve(__dirname, `.${decodeURIComponent(requested)}`);
+  const relative = path.relative(__dirname, filePath);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    sendJson(res, 403, { error: 'forbidden' });
+    return;
+  }
+  try {
+    const content = await fs.readFile(filePath);
+    res.writeHead(200, { 'Content-Type': mimeTypes[path.extname(filePath)] || 'application/octet-stream' });
+    res.end(content);
+  } catch {
+    sendJson(res, 404, { error: 'not found' });
+  }
+}
+
+async function handle(req, res) {
+  await envPromise;
+  const requestUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  if (req.method === 'GET' && requestUrl.pathname === '/api/config') {
+    const config = getConfig();
+    let endpoint = '本地模型';
+    try { endpoint = new URL(config.baseUrl).hostname; } catch { /* use local label */ }
+    sendJson(res, 200, { model: config.model, endpoint: `${endpoint} · 服务端代理`, connected: Boolean(config.baseUrl && config.apiKey) });
+    return;
+  }
+  if (req.method === 'GET' && requestUrl.pathname === '/api/health') {
+    const config = getConfig();
+    sendJson(res, 200, { ok: true, configured: Boolean(config.baseUrl && config.apiKey), model: config.model });
+    return;
+  }
+  if (req.method === 'POST' && requestUrl.pathname === '/api/generate') {
+    await generateScripts(req, res);
+    return;
+  }
+  if (req.method === 'POST' && requestUrl.pathname === '/api/inspect') {
+    await inspectProduct(req, res);
+    return;
+  }
+  if (req.method === 'GET') {
+    await serveStatic(req, res, requestUrl);
+    return;
+  }
+  sendJson(res, 405, { error: 'method not allowed' });
+}
+
+const port = Number(process.env.PORT || env.PORT || 4173);
+const server = http.createServer((req, res) => {
+  handle(req, res).catch((error) => sendJson(res, 500, { error: error.message || 'server error' }));
+});
+
+server.listen(port, '127.0.0.1', () => {
+  console.log(`Scriptroom running at http://127.0.0.1:${port}`);
+});

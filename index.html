@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#ecfdf5" />
+    <title>Scriptroom · AI 口播文案工作台</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Nunito+Sans:wght@400;500;600;700;800&family=Rubik:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="grain" aria-hidden="true"></div>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="#top" aria-label="Scriptroom 首页">
+          <span class="brand-mark">S<span>·</span></span>
+          <span class="brand-name">SCRIPTROOM</span>
+        </a>
+        <div class="topbar-meta">
+          <span class="status-dot"></span>
+          <span>工作台在线</span>
+          <span class="meta-divider"></span>
+          <span class="mono">09 / 29 / 2026</span>
+        </div>
+        <button class="ghost-button" id="resetBtn" type="button">新建项目 <span>⌘ K</span></button>
+      </header>
+
+      <main id="top">
+        <section class="hero">
+          <div class="eyebrow"><span>01</span> 商品情报入口</div>
+          <div class="hero-grid">
+            <div>
+              <h1>让每一条口播，<em>有据可依。</em></h1>
+              <p class="hero-copy">贴入商品链接，整理真实卖点，再把它们变成可以直接拍摄的多语言短视频脚本。</p>
+            </div>
+            <div class="hero-note">
+              <span class="note-line"></span>
+              <p>为跨境团队设计的<br /><strong>事实优先</strong>创作工作台</p>
+            </div>
+          </div>
+
+          <form class="source-form" id="sourceForm">
+            <label class="url-label" for="productUrl">商品链接</label>
+            <div class="url-row">
+              <div class="url-field">
+                <span class="url-icon">↗</span>
+                <input id="productUrl" name="productUrl" type="url" value="" placeholder="粘贴商品详情页链接，例如 https://..." autocomplete="off" />
+              </div>
+              <button class="primary-button" id="generateBtn" type="submit">
+                <span class="button-label">解析并生成</span>
+                <span class="button-arrow">→</span>
+              </button>
+            </div>
+            <div class="form-footnote">
+              <span>支持 Shopify、独立站和商品详情页</span>
+              <span class="secure-note"><span class="lock">◇</span> 仅提取公开商品信息</span>
+            </div>
+          </form>
+        </section>
+
+        <section class="workspace-grid" aria-label="商品和生成设置">
+          <article class="product-card panel-card">
+            <div class="card-kicker"><span class="kicker-index">02</span> 已识别商品</div>
+            <div class="product-heading">
+              <div>
+                <p class="product-type">NEW PROJECT · 未解析</p>
+                <h2 id="productName">等待输入商品链接</h2>
+              </div>
+              <span class="verified-badge is-pending"><span>·</span> 等待解析</span>
+            </div>
+            <div class="product-body">
+              <div class="product-column">
+                <span class="field-label">核心卖点</span>
+                <div class="tag-cloud" id="sellingPoints"><span class="fact-empty">解析后显示商品卖点</span></div>
+              </div>
+              <div class="product-column promotion-column">
+                <span class="field-label">当前促销</span>
+                <div class="promotion-copy">解析后显示商品页促销信息</div>
+                <span class="source-caption">尚未读取商品页</span>
+              </div>
+            </div>
+            <div class="fact-strip">
+              <span><span class="fact-icon">↯</span> 可用事实 <strong>00</strong></span>
+              <span><span class="fact-icon">!</span> 待核验信息 <strong class="warning-number">00</strong></span>
+              <button type="button" class="text-button" id="editFactsBtn">编辑资料 <span>↗</span></button>
+            </div>
+            <form class="facts-editor" id="factsEditor" hidden>
+              <div class="facts-editor-head"><strong>补充商品资料</strong><span>人工修改需要核对商品页或内部资料</span></div>
+              <label>商品名称<input id="editProductName" type="text" maxlength="200" required /></label>
+              <label>核心卖点（每行一条）<textarea id="editSellingPoints" rows="5" maxlength="2500"></textarea></label>
+              <label>促销补充说明<textarea id="editPromotion" rows="3" maxlength="500" placeholder="仅填写已核实的优惠条件"></textarea></label>
+              <div class="facts-editor-actions"><button type="button" class="outline-button" id="cancelFactsBtn">取消</button><button type="submit" class="outline-button facts-save">保存资料</button></div>
+            </form>
+          </article>
+
+          <aside class="settings-card panel-card">
+            <div class="card-kicker"><span class="kicker-index">03</span> 生成设置</div>
+            <div class="model-chip" id="modelChip">
+              <div class="model-chip-mark">✦</div>
+              <div>
+                <span class="model-chip-label">MODEL / 已连接</span>
+                <strong id="modelName">deepseek-v4.1-flash</strong>
+                <small id="modelEndpoint">本地代理 · 密钥不出浏览器</small>
+              </div>
+              <span class="model-chip-status" aria-label="模型服务状态"></span>
+            </div>
+            <div class="setting-list">
+              <label class="setting-row">
+                <span class="setting-label">投放市场</span>
+                <select id="marketSelect">
+                  <option value="jp" selected>日本 · 日语</option>
+                  <option value="us">美国 · 英语</option>
+                  <option value="cn">中国 · 中文</option>
+                </select>
+              </label>
+              <label class="setting-row">
+                <span class="setting-label">内容平台</span>
+                <select id="platformSelect">
+                  <option value="tiktok" selected>TikTok 短视频</option>
+                  <option value="reels">Instagram Reels</option>
+                  <option value="ads">商品广告</option>
+                </select>
+              </label>
+              <label class="setting-row">
+                <span class="setting-label">口播时长</span>
+                <select id="durationSelect">
+                  <option value="30">30 秒</option>
+                  <option value="45" selected>45 秒</option>
+                  <option value="60">60 秒</option>
+                </select>
+              </label>
+              <label class="setting-row">
+                <span class="setting-label">表达语气</span>
+                <select id="toneSelect">
+                  <option value="cod" selected>COD 强转化</option>
+                  <option value="natural">自然种草</option>
+                  <option value="sharp">强钩子转化</option>
+                  <option value="expert">专业测评</option>
+                </select>
+              </label>
+            </div>
+            <div class="guard-toggle">
+              <div>
+                <span class="guard-title">事实约束模式</span>
+                <span class="guard-caption">只使用已识别的商品信息</span>
+              </div>
+              <button class="switch is-on" id="guardSwitch" type="button" role="switch" aria-checked="true"><span></span></button>
+            </div>
+          </aside>
+        </section>
+
+        <section class="scripts-section" aria-label="口播脚本生成结果">
+          <div class="section-heading">
+            <div>
+              <div class="eyebrow"><span>04</span> 生成结果</div>
+              <h2>选择一个方向，开始打磨。</h2>
+            </div>
+            <div class="section-actions">
+              <span class="generation-time"><span class="pulse"></span> 已于刚刚生成</span>
+              <button class="outline-button" id="copyAllBtn" type="button">复制当前稿 <span>□</span></button>
+            </div>
+          </div>
+
+          <div class="direction-tabs" role="tablist" aria-label="文案方向">
+            <button class="direction-tab is-active" role="tab" aria-selected="true" data-direction="0" type="button"><span class="tab-number">01</span><span>种草安利</span><small>自然推荐</small></button>
+            <button class="direction-tab" role="tab" aria-selected="false" data-direction="1" type="button"><span class="tab-number">02</span><span>痛点转化</span><small>问题切入</small></button>
+            <button class="direction-tab" role="tab" aria-selected="false" data-direction="2" type="button"><span class="tab-number">03</span><span>专业测评</span><small>数据支撑</small></button>
+            <button class="direction-tab" role="tab" aria-selected="false" data-direction="3" type="button"><span class="tab-number">04</span><span>生活方式</span><small>场景叙事</small></button>
+            <button class="direction-tab" role="tab" aria-selected="false" data-direction="4" type="button"><span class="tab-number">05</span><span>限时促销</span><small>行动优先</small></button>
+          </div>
+
+          <div class="script-panel panel-card" id="scriptPanel">
+            <div class="script-panel-head">
+              <div>
+                <div class="script-eyebrow"><span class="live-dot"></span> DIRECTION <span id="directionCode">01</span></div>
+                <h3 id="directionTitle">种草安利型</h3>
+                <p id="directionDesc">适合第一触达，让用户先感受到“穿上之后的变化”。</p>
+              </div>
+              <div class="script-meta">
+                <span class="duration-pill">约 <strong id="durationLabel">45</strong> 秒</span>
+                <span class="audience-pill" id="audienceLabel">追求身材比例的年轻女性</span>
+                <span class="quality-badge is-pending" id="qualityBadge"><span class="quality-dot"></span><span id="qualityLabel">待审核</span></span>
+              </div>
+            </div>
+
+            <div class="language-grid">
+              <article class="language-column">
+                <div class="language-head"><span class="language-code">CN</span><span>中文版</span><span class="editable-label">可编辑</span></div>
+                <div class="field-stack">
+                  <label class="script-field"><span>开场 Hook</span><textarea data-script="cn" data-key="hook" rows="2">救命！这件裙子真的把比例穿出来了，腰线一上去，整个人立刻利落好多。</textarea></label>
+                  <label class="script-field"><span>痛点 / 需求</span><textarea data-script="cn" data-key="pain" rows="2">想穿连衣裙，又担心腰腹显得没有线条？普通版型很容易把身材穿成直筒。</textarea></label>
+                  <label class="script-field"><span>产品介绍</span><textarea data-script="cn" data-key="intro" rows="2">这件 POLO 针织连衣裙用竖条纹和 X 型收腰，把腰线自然往上提；高弹面料，走路、通勤都没有束缚感。</textarea></label>
+                  <label class="script-field"><span>效果 / 依据</span><textarea data-script="cn" data-key="proof" rows="3">商品页标注视觉显瘦 5kg，并采用 Q-MAX 0.25 以上的接触冷感面料，夏天穿也更透气。</textarea></label>
+                  <label class="script-field"><span>促销信息</span><textarea data-script="cn" data-key="promotion" rows="2">现在第二件起每件只要 2,490 日元，还包邮，7 天内支持退换。</textarea></label>
+                  <label class="script-field"><span>行动号召</span><textarea data-script="cn" data-key="cta" rows="2">想把比例穿得更漂亮，点进商品页看看适合你的颜色和尺码。</textarea></label>
+                </div>
+                <div class="full-script-box">
+                  <div class="full-script-head"><span>完整口播文案</span><span class="character-count" data-count-for="cn">0 字</span></div>
+                  <textarea class="full-script" id="fullCn" rows="5" readonly></textarea>
+                  <button class="mini-copy" type="button" data-copy-target="fullCn">复制文案 <span>□</span></button>
+                </div>
+              </article>
+
+              <article class="language-column">
+                <div class="language-head"><span class="language-code jp-code">JP</span><span>日语版</span><span class="editable-label">可编辑</span></div>
+                <div class="field-stack">
+                  <label class="script-field"><span>オープニング Hook</span><textarea data-script="jp" data-key="hook" rows="2">このワンピ、着た瞬間にシルエットが整う。いつものコーデが一気に垢抜けます。</textarea></label>
+                  <label class="script-field"><span>悩み / ニーズ</span><textarea data-script="jp" data-key="pain" rows="2">ワンピースを着たいけれど、お腹まわりが気になって寸胴に見えることはありませんか？</textarea></label>
+                  <label class="script-field"><span>商品紹介</span><textarea data-script="jp" data-key="intro" rows="2">縦ストライプとXラインのウエスト設計で、自然に腰の位置を高く見せてくれます。高伸縮素材で動きやすさも快適。</textarea></label>
+                  <label class="script-field"><span>効果 / 根拠</span><textarea data-script="jp" data-key="proof" rows="3">商品ページでは、見た目が5kg細く見える設計と、Q-MAX 0.25以上の接触冷感素材を紹介しています。</textarea></label>
+                  <label class="script-field"><span>キャンペーン</span><textarea data-script="jp" data-key="promotion" rows="2">今なら2枚目から各2,490円。送料無料で、7日間の返品交換にも対応しています。</textarea></label>
+                  <label class="script-field"><span>CTA</span><textarea data-script="jp" data-key="cta" rows="2">気になる方は、下のボタンからカラーとサイズをチェックしてみてください。</textarea></label>
+                </div>
+                <div class="full-script-box">
+                  <div class="full-script-head"><span>完成した口播原稿</span><span class="character-count" data-count-for="jp">0 字</span></div>
+                  <textarea class="full-script" id="fullJp" rows="5" readonly></textarea>
+                  <button class="mini-copy" type="button" data-copy-target="fullJp">コピー <span>□</span></button>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <section class="bottom-note">
+          <div class="note-symbol">✳</div>
+          <div>
+            <strong>事实检查已开启</strong>
+            <p>当前文案只引用已识别的商品信息；任何额外背书都需要在投放前补充来源。</p>
+          </div>
+          <span class="bottom-code">SR / 026</span>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span>SCRIPTROOM · CREATIVE OPS</span>
+        <span>Built for teams that ship every day.</span>
+      </footer>
+    </div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script src="app.js"></script>
+  </body>
+</html>
