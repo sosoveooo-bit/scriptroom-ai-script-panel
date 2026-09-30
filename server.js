@@ -246,7 +246,28 @@ async function fetchProductFacts(productUrl) {
 
 function parseModelJson(content) {
   if (!content || typeof content !== 'string') return null;
-  const candidates = [content.trim()];
+  const source = content.trim();
+  const candidates = [source];
+  try {
+    const decoded = JSON.parse(source);
+    if (typeof decoded === 'string') candidates.push(decoded.trim());
+  } catch {
+    // Continue with common escaped JSON wrappers.
+  }
+  if (/\\u0022|\\u003c|\\u003e|\\n/.test(source)) {
+    try {
+      const unescaped = source
+        .replace(/\\u0022/g, '"')
+        .replace(/\\u003c/g, '<')
+        .replace(/\\u003e/g, '>')
+        .replace(/\\u0026/g, '&')
+        .replace(/\\n/g, '\n')
+        .replace(/\\\\/g, '\\');
+      candidates.push(unescaped);
+    } catch {
+      // Keep the original candidates.
+    }
+  }
   const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenced) candidates.push(fenced[1].trim());
   const start = content.indexOf('{');
@@ -338,7 +359,7 @@ function buildPrompt(input) {
   const factGuard = settings.factGuard !== false;
   const skillInstructions = input.skillInstructions || '';
   const toneGuidance = settings.tone === 'cod'
-    ? 'COD 强转化模式：前 3 秒用具体结果或强问题拦截滑走；按“痛点放大→核心卖点→价格锚点→真实优惠/保障→立即行动”推进。短句、口语化、强动词，明确告诉用户现在点击、查看、选择或下单。只有商品页明确写出的限时、库存、免邮、退换货才能使用；页面没有写货到付款时，不得擅自声称支持 COD 付款。'
+    ? 'COD 暴力直效模式：不要从“这是一件……”或产品名称平铺开场。前 3 秒必须先砸一个具体结果、强冲突、反常识判断或价格反差，让用户停下来；用“别再…/为什么…/等等…/只要…/一穿就…”这类口语结构，但不能编造事实。全篇按“拦截钩子→放大痛点或欲望→一个核心机制→可展示证据→价格锚点与真实优惠/保障→现在就做一个动作”推进。短句、强动词、少形容词，每组必须有明确的购买理由和单一 CTA；促销型方向要尽早报出页面真实价格或活动，测评型方向要用动作验证而不是泛泛夸赞。五组开场必须分别使用结果冲击、痛点质问、现场实测、场景冲突、价格/优惠反差，不能重复同一套句式。只有商品页明确写出的限时、库存、免邮、退换货才能使用；页面没有写货到付款时，不得擅自声称支持 COD 付款。'
     : settings.tone === 'sharp'
       ? '强钩子转化模式：优先使用具体痛点、对比和明确 CTA，价格与优惠必须来自商品资料，不得制造虚假稀缺。'
       : settings.tone === 'expert'
@@ -367,9 +388,10 @@ function buildPrompt(input) {
     `时长：${settings.duration || '45'} 秒\n` +
     `语气：${settings.tone || 'natural'}\n\n` +
     `文案策略：${toneGuidance}\n` +
+    `${settings.tone === 'cod' ? 'COD 强度验收：每组 hook 必须单独具备停滑理由；hook 不得以“今天给大家介绍”“这款商品”“如果你正在寻找”开头。至少一组使用价格锚点，至少一组使用可视化动作验证，至少一组直接点名目标人群的高频痛点。正文避免“高品质、时尚百搭、非常舒服”等空泛套话，必须把页面事实改写成能拍出来、能听懂、能促成点击的句子。\n' : ''}` +
     `若促销规则已结束、未开始或不可见，不得使用“现在”“限时”等当前优惠说法；促销亮点原文也需要结合活动状态核验。\n` +
     `${factGuard ? '事实约束已开启：不得编造销量、认证、奖项、达人背书、排名、用户比例或商品资料中没有的效果。' : '允许适度发挥表达，但不得虚构具体认证、奖项、排名、销量或用户数据。'}\n` +
-    `每组都要有 title、desc、audience，以及 cn 和 jp 两个对象；每个语言对象必须包含 hook、pain、intro、proof、promotion、cta 六个字段。\n` +
+    `每组都要有 title、desc、audience，以及 cn 和 jp 两个对象；每个语言对象必须包含 hook、pain、intro、proof、promotion、cta 六个字段。每个字段控制在 1-2 句，短而狠，避免长篇解释；hook 优先控制在 8-22 个汉字或 12-28 个日文字符，整组要适合 45 秒内口播。\n` +
     `只返回严格 JSON，不要 Markdown，不要解释文字。格式如下：\n` +
     `{"directions":[{"code":"01","title":"种草安利型","desc":"一句话描述","audience":"目标人群","angle":"核心角度","cn":{"hook":"","pain":"","intro":"","proof":"","promotion":"","cta":""},"jp":{"hook":"","pain":"","intro":"","proof":"","promotion":"","cta":""}}]}`;
 }
@@ -424,9 +446,9 @@ async function generateScripts(req, res) {
       },
       body: JSON.stringify({
         model: config.model,
-        temperature: 0.5,
+        temperature: config.model.toLowerCase().includes('deepseek') ? 0.68 : 0.62,
         reasoning_effort: 'low',
-        max_tokens: 10000,
+        max_tokens: 14000,
         stream: false,
         response_format: { type: 'json_object' },
         messages: [
