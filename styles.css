@@ -128,6 +128,8 @@ h1 em { color: var(--blue); font-style: normal; }
 .model-chip strong { display: block; margin-top: 2px; font-family: 'DM Mono', monospace; font-size: 11px; font-weight: 500; }
 .model-chip small { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; }
 .model-chip-status { width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px rgba(59,132,94,.12); }
+.model-config-button { margin-left: auto; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--blue-deep); background: rgba(255,255,255,.56); font-size: 10px; font-weight: 800; white-space: nowrap; }
+.model-config-button:hover { border-color: var(--blue); color: #fff; background: var(--blue); }
 .model-chip.is-offline { border-color: rgba(220,104,72,.22); background: rgba(220,104,72,.055); }
 .model-chip.is-offline .model-chip-mark { color: var(--coral); background: rgba(220,104,72,.12); }
 .model-chip.is-offline .model-chip-label { color: var(--coral); }
@@ -431,6 +433,41 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .facts-save { color: #fff; border-color: var(--blue); background: var(--blue); }
 .facts-save:hover { color: #fff; background: var(--blue-deep); }
 
+.model-config-backdrop[hidden] { display: none; }
+.model-config-backdrop { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 24px; background: rgba(6, 78, 59, .22); backdrop-filter: blur(5px); }
+.model-config-panel { width: min(100%, 620px); max-height: min(760px, calc(100vh - 48px)); overflow: auto; padding: 28px 30px 24px; border: 1px solid var(--line-strong); border-radius: 20px; color: var(--ink); background: var(--white); box-shadow: 0 28px 80px rgba(6, 78, 59, .24); }
+.model-config-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.model-config-kicker { color: var(--blue-deep); font-size: 11px; font-weight: 800; letter-spacing: .04em; }
+.model-config-head h2 { margin-top: 8px; font-family: 'Rubik', sans-serif; font-size: 25px; }
+.model-config-close { width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 50%; color: var(--muted); background: transparent; font-size: 20px; line-height: 1; }
+.model-config-close:hover { color: #fff; border-color: var(--coral); background: var(--coral); }
+.model-config-intro, .model-config-note { color: var(--muted); font-size: 11px; line-height: 1.6; }
+.model-config-intro { margin: 13px 0 22px; }
+.model-config-field { display: grid; gap: 7px; min-width: 0; }
+.model-config-field > span { color: var(--ink); font-size: 12px; font-weight: 800; }
+.model-config-field input, .model-config-field select { width: 100%; min-height: 42px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 9px; outline: 0; color: var(--ink); background: #fbfffd; font-size: 12px; }
+.model-config-field input:focus, .model-config-field select:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(5,150,105,.11); }
+.model-config-grid { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 12px; margin-top: 16px; }
+.model-custom-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 9px; margin-top: 16px; }
+.model-add-button { min-height: 42px; white-space: nowrap; }
+.model-config-field + .model-config-field { margin-top: 16px; }
+.model-custom-row .model-config-field { margin-top: 0; }
+.model-config-note { margin: 13px 0 14px; }
+.model-config-inline-actions, .model-config-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.model-config-inline-actions { padding-top: 2px; }
+.model-save-light { color: #7c3aed; border-color: rgba(124,58,237,.28); background: rgba(124,58,237,.05); }
+.model-save-light:hover { color: #fff; border-color: #7c3aed; background: #7c3aed; }
+.model-config-status { min-height: 21px; margin: 12px 0 3px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.model-config-status.is-success { color: var(--green); }
+.model-config-status.is-error { color: var(--coral); }
+.model-config-actions { align-items: center; justify-content: flex-end; margin-top: 16px; padding-top: 18px; border-top: 1px solid var(--line); }
+.model-save-button { min-height: 42px; min-width: 130px; }
+
 @media (max-width: 680px) {
   .quality-badge { margin-top: 6px; }
+  .model-config-backdrop { padding: 12px; }
+  .model-config-panel { padding: 22px 18px 18px; border-radius: 16px; }
+  .model-config-grid { grid-template-columns: 1fr; }
+  .model-custom-row { grid-template-columns: 1fr; }
+  .model-add-button { width: 100%; }
 }

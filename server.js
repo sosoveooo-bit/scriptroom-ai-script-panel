@@ -21,16 +21,127 @@ const env = {};
 const envPromise = readEnvFile().then((values) => Object.assign(env, values));
 const productCache = new Map();
 const PRODUCT_CACHE_TTL = 5 * 60 * 1000;
+const MODEL_CONFIG_FILE = path.join(__dirname, '.env');
+const DEFAULT_MODEL_TIMEOUT_SEC = 120;
+let runtimeConfig = null;
 const skillFilePath = path.resolve(__dirname, 'skills', 'scriptroom-cod-direct-response', 'SKILL.md');
 const skillInstructionsPromise = fs.readFile(skillFilePath, 'utf8')
   .then((contents) => contents.replace(/^---[\s\S]*?---\s*/u, '').trim())
   .catch(() => '使用事实优先的 COD 直效口播结构，输出五个差异化方向。');
 
 function getConfig() {
+  if (runtimeConfig) return { ...runtimeConfig };
   const baseUrl = (process.env.MODEL_BASE_URL || env.MODEL_BASE_URL || '').replace(/\/+$/, '');
   const apiKey = process.env.MODEL_API_KEY || env.MODEL_API_KEY || '';
   const model = process.env.MODEL_NAME || env.MODEL_NAME || 'deepseek-v4.1-flash';
-  return { baseUrl, apiKey, model };
+  const timeoutSec = clampNumber(process.env.MODEL_TIMEOUT_SEC || env.MODEL_TIMEOUT_SEC, DEFAULT_MODEL_TIMEOUT_SEC, 10, 600);
+  return { baseUrl, apiKey, model, timeoutSec };
+}
+
+function clampNumber(value, fallback, min, max) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : fallback;
+}
+
+function maskApiKey(apiKey) {
+  const value = String(apiKey || '');
+  if (!value) return '';
+  if (value.length <= 8) return `${value.slice(0, 2)}••••`;
+  return `${value.slice(0, 4)}••••${value.slice(-4)}`;
+}
+
+function getPublicConfig(config = getConfig()) {
+  let endpoint = '本地模型';
+  try { endpoint = new URL(config.baseUrl).hostname; } catch { /* use local label */ }
+  return {
+    baseUrl: config.baseUrl,
+    model: config.model,
+    timeoutSec: config.timeoutSec,
+    endpoint: `${endpoint} · 服务端代理`,
+    connected: Boolean(config.baseUrl && config.apiKey),
+    hasApiKey: Boolean(config.apiKey),
+    maskedApiKey: maskApiKey(config.apiKey)
+  };
+}
+
+function normalizeModelConfig(input = {}, current = getConfig()) {
+  const baseUrl = String(input.baseUrl ?? current.baseUrl ?? '').trim().replace(/\/+$/, '');
+  const model = String(input.model ?? current.model ?? '').trim();
+  const apiKey = input.apiKey === undefined || String(input.apiKey).trim() === ''
+    ? current.apiKey
+    : String(input.apiKey).trim();
+  const timeoutSec = clampNumber(input.timeoutSec ?? current.timeoutSec, DEFAULT_MODEL_TIMEOUT_SEC, 10, 600);
+  if (!/^https?:\/\//i.test(baseUrl)) throw new Error('请输入以 http:// 或 https:// 开头的 API 地址');
+  if (!model) throw new Error('请输入模型名称');
+  if (!apiKey) throw new Error('请输入 API 密钥');
+  return { baseUrl, apiKey, model, timeoutSec };
+}
+
+async function saveModelConfig(config) {
+  const lines = [
+    `MODEL_BASE_URL=${config.baseUrl}`,
+    `MODEL_API_KEY=${config.apiKey}`,
+    `MODEL_NAME=${config.model}`,
+    `MODEL_TIMEOUT_SEC=${config.timeoutSec}`,
+    `PORT=${process.env.PORT || env.PORT || 4173}`
+  ];
+  await fs.writeFile(MODEL_CONFIG_FILE, `${lines.join('\n')}\n`, 'utf8');
+  runtimeConfig = { ...config };
+  Object.assign(env, {
+    MODEL_BASE_URL: config.baseUrl,
+    MODEL_API_KEY: config.apiKey,
+    MODEL_NAME: config.model,
+    MODEL_TIMEOUT_SEC: String(config.timeoutSec)
+  });
+}
+
+async function fetchModelModels(config) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), Math.min(config.timeoutSec * 1000, 30000));
+  try {
+    const response = await fetch(`${config.baseUrl}/models`, {
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${config.apiKey}` }
+    });
+    const raw = await response.text();
+    let payload;
+    try { payload = JSON.parse(raw); } catch { payload = {}; }
+    if (!response.ok) throw new Error(payload?.error?.message || payload?.message || `模型服务返回 ${response.status}`);
+    const models = Array.isArray(payload?.data)
+      ? payload.data.map((item) => typeof item === 'string' ? item : item?.id).filter(Boolean)
+      : [];
+    return [...new Set(models)];
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function testModelConnection(config) {
+  try {
+    const models = await fetchModelModels(config);
+    return { connected: true, method: 'models', models };
+  } catch (modelsError) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), Math.min(config.timeoutSec * 1000, 30000));
+    try {
+      const response = await fetch(`${config.baseUrl}/chat/completions`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
+        body: JSON.stringify({ model: config.model, messages: [{ role: 'user', content: 'Reply with OK.' }], max_tokens: 2, stream: false })
+      });
+      const raw = await response.text();
+      let payload;
+      try { payload = JSON.parse(raw); } catch { payload = {}; }
+      if (!response.ok) throw new Error(payload?.error?.message || payload?.message || `模型服务返回 ${response.status}`);
+      return { connected: true, method: 'chat.completions', models: [] };
+    } catch (error) {
+      const detail = error.name === 'AbortError' ? '连接超时' : (error.message || '网络不可达');
+      throw new Error(`无法连接模型节点：${detail}`);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
 }
 
 function sendJson(res, statusCode, payload) {
@@ -445,7 +556,7 @@ async function generateScripts(req, res) {
   const promptInput = { ...input, pageFacts, skillInstructions };
   const upstreamUrl = `${config.baseUrl}/chat/completions`;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 90000);
+  const timeoutId = setTimeout(() => controller.abort(), config.timeoutSec * 1000);
   try {
     const upstream = await fetch(upstreamUrl, {
       method: 'POST',
@@ -521,15 +632,48 @@ async function handle(req, res) {
   await envPromise;
   const requestUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   if (req.method === 'GET' && requestUrl.pathname === '/api/config') {
-    const config = getConfig();
-    let endpoint = '本地模型';
-    try { endpoint = new URL(config.baseUrl).hostname; } catch { /* use local label */ }
-    sendJson(res, 200, { model: config.model, endpoint: `${endpoint} · 服务端代理`, connected: Boolean(config.baseUrl && config.apiKey) });
+    sendJson(res, 200, getPublicConfig());
+    return;
+  }
+  if (req.method === 'GET' && requestUrl.pathname === '/api/model-config') {
+    sendJson(res, 200, getPublicConfig());
+    return;
+  }
+  if (req.method === 'POST' && requestUrl.pathname === '/api/model-config') {
+    try {
+      const input = JSON.parse(await readRequestBody(req));
+      const config = normalizeModelConfig(input);
+      await saveModelConfig(config);
+      sendJson(res, 200, { ok: true, config: getPublicConfig(config) });
+    } catch (error) {
+      sendJson(res, 400, { error: error.message || '模型配置保存失败' });
+    }
+    return;
+  }
+  if (req.method === 'POST' && requestUrl.pathname === '/api/model-config/models') {
+    try {
+      const input = JSON.parse(await readRequestBody(req));
+      const config = normalizeModelConfig(input);
+      sendJson(res, 200, { models: await fetchModelModels(config) });
+    } catch (error) {
+      sendJson(res, 502, { error: error.name === 'AbortError' ? '读取模型超时' : (error.message || '读取模型失败') });
+    }
+    return;
+  }
+  if (req.method === 'POST' && requestUrl.pathname === '/api/model-config/test') {
+    try {
+      const input = JSON.parse(await readRequestBody(req));
+      const config = normalizeModelConfig(input);
+      const result = await testModelConnection(config);
+      sendJson(res, 200, result);
+    } catch (error) {
+      sendJson(res, 502, { connected: false, error: error.name === 'AbortError' ? '连接测试超时' : (error.message || '连接测试失败') });
+    }
     return;
   }
   if (req.method === 'GET' && requestUrl.pathname === '/api/health') {
     const config = getConfig();
-    sendJson(res, 200, { ok: true, configured: Boolean(config.baseUrl && config.apiKey), model: config.model });
+    sendJson(res, 200, { ok: true, configured: Boolean(config.baseUrl && config.apiKey), model: config.model, timeoutSec: config.timeoutSec });
     return;
   }
   if (req.method === 'POST' && requestUrl.pathname === '/api/generate') {

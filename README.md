@@ -18,8 +18,11 @@ node server.js
 MODEL_BASE_URL=http://your-model-host/v1
 MODEL_API_KEY=your-api-key
 MODEL_NAME=deepseek-v4.1-flash
+MODEL_TIMEOUT_SEC=120
 PORT=4173
 ```
+
+面板右侧的“配置”按钮可以随时修改 API 地址、模型、超时和密钥，也可以读取模型列表、测试当前节点并保存到本机 `.env`。密钥不会返回到浏览器或提交到 Git。
 
 服务端会加载仓库内的 `skills/scriptroom-cod-direct-response/SKILL.md`，把五角度拆分、COD 直效结构、中日语本地化和事实检查规则注入模型提示词。
 

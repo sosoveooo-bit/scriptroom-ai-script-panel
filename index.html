@@ -104,6 +104,7 @@
                 <strong id="modelName">deepseek-v4.1-flash</strong>
                 <small id="modelEndpoint">本地代理 · 密钥不出浏览器</small>
               </div>
+              <button class="model-config-button" id="modelConfigBtn" type="button">配置</button>
               <span class="model-chip-status" aria-label="模型服务状态"></span>
             </div>
             <div class="setting-list">
@@ -232,6 +233,58 @@
           <span class="bottom-code">SR / 026</span>
         </section>
       </main>
+
+      <div class="model-config-backdrop" id="modelConfigModal" hidden>
+        <section class="model-config-panel" role="dialog" aria-modal="true" aria-labelledby="modelConfigTitle">
+          <form id="modelConfigForm">
+            <div class="model-config-head">
+              <div>
+                <span class="model-config-kicker">提示词优化 · 文字服务</span>
+                <h2 id="modelConfigTitle">模型配置</h2>
+              </div>
+              <button class="model-config-close" id="modelConfigClose" type="button" aria-label="关闭模型配置">×</button>
+            </div>
+            <p class="model-config-intro">独立配置模型、地址和密钥，保存后下一次生成立即生效。密钥只发送到本机服务端并保存在本地。</p>
+            <label class="model-config-field">
+              <span>文字 API 地址</span>
+              <input id="modelBaseUrl" type="url" placeholder="https://api.example.com/v1" autocomplete="url" required />
+            </label>
+            <div class="model-config-grid">
+              <label class="model-config-field">
+                <span>优化模型</span>
+                <select id="modelNameSelect"></select>
+              </label>
+              <label class="model-config-field timeout-field">
+                <span>超时（秒）</span>
+                <input id="modelTimeout" type="number" min="10" max="600" step="1" value="120" required />
+              </label>
+            </div>
+            <div class="model-custom-row">
+              <label class="model-config-field">
+                <span>自定义模型名称</span>
+                <input id="modelCustomName" type="text" placeholder="输入完整模型 ID" autocomplete="off" />
+              </label>
+              <button class="outline-button model-add-button" id="modelAddBtn" type="button">添加并选用</button>
+            </div>
+            <label class="model-config-field">
+              <span>文字 API 密钥</span>
+              <input id="modelApiKey" type="password" placeholder="已保存密钥，留空保留" autocomplete="new-password" />
+            </label>
+            <p class="model-config-note">修改后先保存，再读取模型或测试连接。连接测试会向你填写的服务发送一次最小请求。</p>
+            <div class="model-config-inline-actions">
+              <button class="outline-button" id="modelReadBtn" type="button">读取模型</button>
+              <button class="outline-button" id="modelTestBtn" type="button">测试连接</button>
+              <button class="outline-button model-save-light" id="modelSaveTextBtn" type="submit">保存文字配置</button>
+            </div>
+            <div class="model-config-status" id="modelConfigStatus" role="status" aria-live="polite"></div>
+            <div class="model-config-actions">
+              <button class="outline-button" id="modelSavedTestBtn" type="button">检测已保存节点</button>
+              <button class="outline-button" id="modelConfigCancel" type="button">取消</button>
+              <button class="primary-button model-save-button" type="submit">保存设置</button>
+            </div>
+          </form>
+        </section>
+      </div>
 
       <footer class="footer">
         <span>SCRIPTROOM · CREATIVE OPS</span>

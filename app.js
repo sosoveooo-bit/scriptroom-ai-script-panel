@@ -115,7 +115,7 @@ const fields = ['hook', 'pain', 'intro', 'proof', 'promotion', 'cta'];
 const starterDirections = JSON.parse(JSON.stringify(directionData));
 const qs = (selector, root = document) => root.querySelector(selector);
 const qsa = (selector, root = document) => [...root.querySelectorAll(selector)];
-const state = { direction: 0, guard: true, hasProject: false, product: null, audit: null, manualFacts: null };
+const state = { direction: 0, guard: true, hasProject: false, product: null, audit: null, manualFacts: null, modelConfig: null };
 const directionTabSets = {
   cod: [['结果暴击', '先砸结果'], ['痛点质问', '直接拦截'], ['现场实测', '动作证明'], ['场景冲突', '代入痛点'], ['价格反杀', '优惠先说']],
   default: [['种草安利', '自然推荐'], ['痛点转化', '问题切入'], ['专业测评', '数据支撑'], ['生活方式', '场景叙事'], ['限时促销', '行动优先']]
@@ -254,15 +254,136 @@ async function loadModelConfig() {
     const response = await fetch('/api/config');
     if (!response.ok) throw new Error('config unavailable');
     const config = await response.json();
-    if (config.model) qs('#modelName').textContent = config.model;
-    if (config.endpoint) qs('#modelEndpoint').textContent = `${config.endpoint} · 密钥不出浏览器`;
-    if (config.connected === false) {
-      qs('#modelChip').classList.add('is-offline');
-      qs('#modelEndpoint').textContent = '服务端配置未完成';
-    }
+    state.modelConfig = config;
+    updateModelChip(config);
   } catch {
-    qs('#modelChip').classList.add('is-offline');
-    qs('#modelEndpoint').textContent = '本地代理未启动';
+    state.modelConfig = null;
+    updateModelChip({ connected: false, model: '未连接', endpoint: '本地代理未启动' });
+  }
+}
+
+function updateModelChip(config = {}) {
+  const chip = qs('#modelChip');
+  chip.classList.toggle('is-offline', config.connected === false);
+  qs('#modelName').textContent = config.model || '未配置模型';
+  qs('#modelEndpoint').textContent = config.connected === false
+    ? (config.endpoint || '服务端配置未完成')
+    : `${config.endpoint || '服务端代理'} · 密钥不出浏览器`;
+  const label = qs('.model-chip-label', chip);
+  if (label) label.textContent = config.connected === false ? 'MODEL / 未连接' : 'MODEL / 已连接';
+}
+
+function setModelConfigStatus(message = '', type = '') {
+  const status = qs('#modelConfigStatus');
+  if (!status) return;
+  status.textContent = message;
+  status.className = `model-config-status${type ? ` is-${type}` : ''}`;
+}
+
+function setModelOptions(models = [], selected = '') {
+  const select = qs('#modelNameSelect');
+  if (!select) return;
+  const names = [...new Set([...models, selected].filter(Boolean))];
+  select.replaceChildren();
+  if (!names.length) names.push('deepseek-v4.1-flash');
+  names.forEach((name) => {
+    const option = document.createElement('option');
+    option.value = name;
+    option.textContent = name;
+    select.appendChild(option);
+  });
+  select.value = selected && names.includes(selected) ? selected : names[0];
+}
+
+function readModelConfigForm() {
+  return {
+    baseUrl: qs('#modelBaseUrl').value.trim(),
+    model: qs('#modelNameSelect').value.trim(),
+    timeoutSec: Number(qs('#modelTimeout').value || 120),
+    apiKey: qs('#modelApiKey').value.trim()
+  };
+}
+
+async function openModelConfig() {
+  const modal = qs('#modelConfigModal');
+  try {
+    const response = await fetch('/api/model-config');
+    if (!response.ok) throw new Error('无法读取模型配置');
+    const config = await response.json();
+    state.modelConfig = config;
+    qs('#modelBaseUrl').value = config.baseUrl || '';
+    qs('#modelTimeout').value = config.timeoutSec || 120;
+    qs('#modelApiKey').value = '';
+    setModelOptions([config.model], config.model);
+    setModelConfigStatus(config.hasApiKey ? `已保存密钥：${config.maskedApiKey || '已隐藏'}，留空即可保留` : '尚未保存 API 密钥');
+  } catch (error) {
+    setModelConfigStatus(error.message || '读取配置失败', 'error');
+  }
+  modal.hidden = false;
+  qs('#modelBaseUrl').focus();
+}
+
+function closeModelConfig() {
+  qs('#modelConfigModal').hidden = true;
+  setModelConfigStatus('');
+}
+
+async function saveModelConfig(event) {
+  event?.preventDefault();
+  const button = qs('#modelSaveTextBtn');
+  const payload = readModelConfigForm();
+  button.disabled = true;
+  setModelConfigStatus('正在保存配置…');
+  try {
+    const result = await requestJson('/api/model-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }, 30000);
+    state.modelConfig = result.config;
+    updateModelChip(result.config);
+    setModelConfigStatus('配置已保存，下一次生成立即使用。', 'success');
+    showToast(`已切换到 ${result.config.model}`);
+    window.setTimeout(closeModelConfig, 500);
+  } catch (error) {
+    setModelConfigStatus(error.message || '保存配置失败', 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function readAvailableModels() {
+  const button = qs('#modelReadBtn');
+  button.disabled = true;
+  setModelConfigStatus('正在读取模型列表…');
+  try {
+    const result = await requestJson('/api/model-config/models', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(readModelConfigForm())
+    }, 35000);
+    const selected = qs('#modelNameSelect').value;
+    setModelOptions(result.models || [], selected);
+    setModelConfigStatus(`已读取 ${result.models?.length || 0} 个模型，请选择后保存。`, 'success');
+  } catch (error) {
+    setModelConfigStatus(error.message || '读取模型失败，可直接填写自定义模型名称。', 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function testModelConfig(saved = false) {
+  const button = qs(saved ? '#modelSavedTestBtn' : '#modelTestBtn');
+  button.disabled = true;
+  setModelConfigStatus('正在测试连接…');
+  try {
+    const payload = saved ? {} : readModelConfigForm();
+    const result = await requestJson('/api/model-config/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    }, 35000);
+    setModelConfigStatus(`连接成功${result.models?.length ? `，读取到 ${result.models.length} 个模型` : ''}。`, 'success');
+  } catch (error) {
+    setModelConfigStatus(error.message || '连接测试失败', 'error');
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -480,6 +601,32 @@ qs('#guardSwitch').addEventListener('click', (event) => {
   showToast(state.guard ? '事实约束模式已开启' : '事实约束模式已关闭');
 });
 
+qs('#modelConfigBtn').addEventListener('click', openModelConfig);
+qs('#modelConfigClose').addEventListener('click', closeModelConfig);
+qs('#modelConfigCancel').addEventListener('click', closeModelConfig);
+qs('#modelConfigModal').addEventListener('click', (event) => {
+  if (event.target === event.currentTarget) closeModelConfig();
+});
+qs('#modelConfigForm').addEventListener('submit', saveModelConfig);
+qs('#modelReadBtn').addEventListener('click', readAvailableModels);
+qs('#modelTestBtn').addEventListener('click', () => testModelConfig(false));
+qs('#modelSavedTestBtn').addEventListener('click', () => testModelConfig(true));
+qs('#modelAddBtn').addEventListener('click', () => {
+  const input = qs('#modelCustomName');
+  const name = input.value.trim();
+  if (!name) {
+    setModelConfigStatus('请输入完整模型 ID 后再添加。', 'error');
+    input.focus();
+    return;
+  }
+  setModelOptions([name], name);
+  input.value = '';
+  setModelConfigStatus(`已添加并选用 ${name}，保存后生效。`, 'success');
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !qs('#modelConfigModal').hidden) closeModelConfig();
+});
+
 qs('#sourceForm').addEventListener('submit', async (event) => {
   event.preventDefault();
   const button = qs('#generateBtn');
@@ -527,11 +674,12 @@ qs('#sourceForm').addEventListener('submit', async (event) => {
     } : {};
     generating = true;
     label.textContent = '正在生成强转化文案…';
+    const modelTimeoutMs = Math.max(90000, ((Number(state.modelConfig?.timeoutSec) || 120) + 5) * 1000);
     const payload = await requestJson('/api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ productUrl: url, facts, settings })
-    }, 90000);
+    }, modelTimeoutMs);
     const generated = normalizeGeneratedDirections(payload);
     if (!generated) throw new Error('模型返回格式无法识别');
     directionData = generated;
