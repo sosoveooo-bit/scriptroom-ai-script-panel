@@ -288,6 +288,119 @@ function extractWindowJson(html, variableName) {
   return null;
 }
 
+function markdownToText(value) {
+  return htmlToText(String(value || '')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, ' $1 ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, ' $1 ')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/[*_~`]/g, ' '));
+}
+
+function extractMarkdownProductFacts(markdown, parsedUrl) {
+  const source = String(markdown || '');
+  if (!source) return null;
+  const titleMatch = source.match(/^Title:\s*(.+)$/im);
+  const headingMatch = source.match(/^#\s+(.+)$/m);
+  const title = markdownToText(titleMatch?.[1] || headingMatch?.[1] || '');
+  if (title.length < 2) return null;
+
+  const headingStart = headingMatch ? headingMatch.index : 0;
+  const nextSection = source.indexOf('\n## ', headingStart + 1);
+  const section = source.slice(headingStart, nextSection > headingStart ? nextSection : source.length);
+  const sectionLines = section.split(/\r?\n/).map((line) => markdownToText(line)).map((line) => line.trim()).filter(Boolean);
+  const moneyValues = [...section.matchAll(/(?:^|\s)([\d,]+(?:\.\d+)?)\s*円/g)]
+    .map((match) => Number(String(match[1]).replace(/,/g, '')))
+    .filter((value) => Number.isFinite(value));
+  const currentPrice = moneyValues[0] || null;
+  const originalPrice = moneyValues[1] || null;
+  const promotionLines = sectionLines.filter((line) => /(購入で|OFF|％|%|円引き|送料無料|返品|保証|安全決済|売れた|在庫僅か|残り)/i.test(line));
+  const promotionRules = [];
+  for (const line of promotionLines) {
+    const match = line.match(/(\d+)\s*点購入\s*で\s*(\d+(?:\.\d+)?)\s*[%％]?\s*OFF/i);
+    if (match) {
+      promotionRules.push({
+        name: `${match[1]}点购买优惠`,
+        description: line,
+        type: 'discount',
+        value: Number(match[2]),
+        reach: Number(match[1]),
+        start: '',
+        end: '',
+        visible: true,
+        status: 'active'
+      });
+    }
+  }
+  const colorStart = section.search(/颜色|カラー/i);
+  const sizeStart = section.search(/尺码|サイズ/i);
+  const quantityStart = section.search(/数量|在庫|库存/i);
+  const colorBlock = colorStart >= 0
+    ? section.slice(colorStart, sizeStart > colorStart ? sizeStart : section.length)
+    : '';
+  const sizeBlock = sizeStart >= 0
+    ? section.slice(sizeStart, quantityStart > sizeStart ? quantityStart : section.length)
+    : '';
+  const colors = [...new Set(markdownToText(colorBlock.replace(/!\[[^\]]*\]\([^)]+\)/g, ' '))
+    .replace(/^(?:颜色|カラー)\s*[：:]?/i, '')
+    .split(/\s+/)
+    .map((item) => item.trim())
+    .filter((item) => item && !/^(?:颜色|カラー|サイズ|尺码)$/i.test(item)))].slice(0, 12);
+  const sizes = [...new Set((sizeBlock.match(/(?:XXXL|XXL|XL|L|M|S|XS|フリーサイズ|FREE|均码|均碼)/gi) || []))].slice(0, 12);
+  const productNumber = section.match(/商品番号\s*[：:]\s*([\w-]+)/i)?.[1] || null;
+  const stockTotal = Number(section.match(/(?:在庫(?:僅か|わずか|残り)?|库存(?:仅剩|剩余)?)\s*(\d+)\s*(?:点|件)?/i)?.[1] || 0) || null;
+  const image = section.match(/!\[[^\]]*\]\((https?:\/\/[^)]+)\)/i)?.[1] || null;
+  const promotionText = promotionLines.slice(0, 16).join('；').slice(0, 1600);
+  const promotionHighlights = [...new Set(promotionLines)].filter((line) => line.length >= 4).slice(0, 12);
+  const sellingPoints = [title.replace(/[【】]/g, '').trim()].filter(Boolean);
+  return {
+    url: parsedUrl.toString(),
+    hostname: parsedUrl.hostname,
+    productId: productNumber,
+    categoryId: null,
+    title,
+    price: currentPrice,
+    originalPrice,
+    currency: 'JPY',
+    currencySymbol: '¥',
+    colors,
+    sizes,
+    variants: [
+      ...(colors.length ? [{ name: '颜色', values: colors }] : []),
+      ...(sizes.length ? [{ name: '尺码', values: sizes }] : [])
+    ],
+    skuCount: Math.max(1, colors.length * Math.max(1, sizes.length)),
+    stockTotal,
+    sellingPoints,
+    promotionRules,
+    promotionHighlights,
+    image,
+    ruleImages: [],
+    promotionText,
+    source: 'reader-fallback'
+  };
+}
+
+function isChallengePage(response, body) {
+  if (response && [401, 403, 429, 451].includes(response.status)) return true;
+  return /cf-mitigated|cloudflare|just a moment|enable javascript and cookies|challenge-platform|access denied/i.test(String(body || ''));
+}
+
+async function fetchReaderFallback(parsedUrl, signal) {
+  try {
+    const readerUrl = `https://r.jina.ai/${parsedUrl.toString()}`;
+    const response = await fetch(readerUrl, {
+      signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 Scriptroom/1.0', Accept: 'text/plain' }
+    });
+    if (!response.ok) return null;
+    const markdown = await response.text();
+    return extractMarkdownProductFacts(markdown, parsedUrl);
+  } catch {
+    return null;
+  }
+}
+
 async function fetchProductFacts(productUrl) {
   let parsedUrl;
   try {
@@ -303,12 +416,26 @@ async function fetchProductFacts(productUrl) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 30000);
   try {
-    const response = await fetch(parsedUrl, {
-      signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 Scriptroom/1.0' }
-    });
-    if (!response.ok) return null;
-    const html = await response.text();
+    let response;
+    let html = '';
+    try {
+      response = await fetch(parsedUrl, {
+        signal: controller.signal,
+        headers: { 'User-Agent': 'Mozilla/5.0 Scriptroom/1.0' }
+      });
+      html = await response.text();
+    } catch {
+      response = null;
+    }
+    if (isChallengePage(response, html)) {
+      const fallbackFacts = await fetchReaderFallback(parsedUrl, controller.signal);
+      if (fallbackFacts) {
+        if (productCache.size >= 50) productCache.delete(productCache.keys().next().value);
+        productCache.set(cacheKey, { createdAt: Date.now(), value: fallbackFacts });
+      }
+      return fallbackFacts;
+    }
+    if (!response?.ok) return null;
     if (/location\.(?:replace|href)\s*=\s*['"][^'"]*\/oops|captcha|access denied/i.test(html)) return null;
     const info = extractWindowJson(html, 'sinfo');
     const currencyInfo = extractWindowJson(html, 'ShopPlus.currency') || {};
