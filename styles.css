@@ -430,6 +430,23 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .facts-editor input, .facts-editor textarea { width: 100%; padding: 9px 10px; border: 1px solid var(--line-strong); border-radius: 9px; outline: 0; color: var(--ink); background: #fff; font-size: 12px; line-height: 1.5; }
 .facts-editor input:focus, .facts-editor textarea:focus { border-color: var(--coral); box-shadow: 0 0 0 3px rgba(249, 115, 22, .10); }
 .facts-editor-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.inspect-button { flex-shrink: 0; min-height: 52px; white-space: nowrap; }
+.review-panel { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 0; padding: 13px 15px; border: 1px solid var(--line-strong); border-radius: 11px; background: #fbfffd; }
+.review-panel strong, .rewrite-toolbar > strong { color: var(--blue-deep); font-size: 12px; }
+.review-panel p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+.review-panel[hidden], .first-shot[hidden], .rewrite-toolbar[hidden], .diversity-note[hidden] { display: none; }
+.script-panel-head .first-shot { display: flex; flex-wrap: wrap; gap: 4px 9px; margin-top: 12px; padding: 8px 10px; border-left: 2px solid var(--blue); background: #edf9f3; }
+.script-panel-head .first-shot[hidden] { display: none; }
+.first-shot strong { color: var(--blue-deep); white-space: nowrap; }
+.rewrite-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 9px 13px; padding: 13px clamp(16px, 3vw, 31px); border-bottom: 1px solid var(--line); background: #fbfffd; }
+.rewrite-toolbar > strong { align-self: center; margin-right: 4px; }
+.rewrite-toolbar label { display: grid; gap: 3px; color: var(--muted); font-size: 10px; }
+.rewrite-toolbar select { min-height: 34px; max-width: 100%; padding: 4px 7px; border: 1px solid var(--line-strong); border-radius: 7px; color: var(--ink); background: #fff; }
+.rewrite-toolbar button { min-height: 34px; padding-block: 7px; }
+.rewrite-status { align-self: center; color: var(--muted); font-size: 11px; }
+.diversity-note { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
+.inspect-button:disabled, .review-panel button:disabled, .rewrite-toolbar button:disabled { opacity: .55; cursor: wait; }
 .facts-save { color: #fff; border-color: var(--blue); background: var(--blue); }
 .facts-save:hover { color: #fff; background: var(--blue-deep); }
 

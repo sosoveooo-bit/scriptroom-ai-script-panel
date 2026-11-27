@@ -115,7 +115,7 @@ const fields = ['hook', 'pain', 'intro', 'proof', 'promotion', 'cta'];
 const starterDirections = JSON.parse(JSON.stringify(directionData));
 const qs = (selector, root = document) => root.querySelector(selector);
 const qsa = (selector, root = document) => [...root.querySelectorAll(selector)];
-const state = { direction: 0, guard: true, hasProject: false, product: null, audit: null, manualFacts: null, modelConfig: null };
+const state = { direction: 0, guard: true, hasProject: false, product: null, audit: null, manualFacts: null, modelConfig: null, generation: null, running: false, rewriting: false };
 const directionTabSets = {
   cod: [['结果暴击', '先砸结果'], ['痛点质问', '直接拦截'], ['现场实测', '动作证明'], ['场景冲突', '代入痛点'], ['价格反杀', '优惠先说']],
   default: [['种草安利', '自然推荐'], ['痛点转化', '问题切入'], ['专业测评', '数据支撑'], ['生活方式', '场景叙事'], ['限时促销', '行动优先']]
@@ -150,6 +150,7 @@ function normalizeDirection(direction, index) {
     desc: fallbackValue(direction?.desc, fallback.desc),
     audience: fallbackValue(direction?.audience, fallback.audience),
     angle: fallbackValue(direction?.angle, fallback.angle || fallback.title),
+    firstShot: typeof direction?.firstShot === 'string' ? direction.firstShot.trim() : '',
     cn: {},
     jp: {}
   };
@@ -163,8 +164,8 @@ function normalizeDirection(direction, index) {
 
 function normalizeGeneratedDirections(payload) {
   const candidate = Array.isArray(payload) ? payload : payload?.directions;
-  if (!Array.isArray(candidate) || candidate.length === 0) return null;
-  return candidate.slice(0, 5).map((direction, index) => normalizeDirection(direction, index));
+  if (!Array.isArray(candidate) || candidate.length !== 5) return null;
+  return candidate.map((direction, index) => normalizeDirection(direction, index));
 }
 
 function normalizeAuditNumbers(value) {
@@ -178,18 +179,19 @@ function normalizeAuditNumbers(value) {
 function getLiveWarnings(direction, directionIndex) {
   if (!state.product || !state.hasProject) return state.audit?.directions?.[directionIndex]?.warnings || [];
   const product = state.product;
+  const dynamic = /库存|在庫|售罄|売れた|销量|卖出|售出|残りわずか/;
   const corpus = [
-    product.title, product.promotionText, ...(product.sellingPoints || []),
-    ...(product.promotionHighlights || []),
-    ...(product.promotionRules || []).flatMap((rule) => [rule.name, rule.description, rule.value, rule.reach, rule.start, rule.end]),
+    product.title, ...(product.sellingPoints || []),
+    ...(product.promotionHighlights || []).filter((line) => !dynamic.test(line)),
+    ...(product.promotionRules || []).filter((rule) => rule.status === 'active').flatMap((rule) => [rule.name, rule.description, rule.value, rule.reach, rule.start, rule.end]),
     ...(product.colors || []), ...(product.sizes || []),
     ...(product.variants || []).flatMap((group) => [group.name, ...(group.values || [])]),
-    product.price, product.originalPrice, product.stockTotal
+    product.price, product.originalPrice
   ].filter((item) => item !== null && item !== undefined).join(' ').toLowerCase();
   const knownNumbers = new Set((corpus.match(/\d+(?:[.,]\d+)?/g) || []).flatMap(normalizeAuditNumbers));
   const riskyRules = [
     { type: 'unsupported_claim', regex: /(销量第一|全网第一|全网最低|唯一|绝对|百分百|100%|零风险|保证有效|保证瘦|冠军|权威认证|明星同款|达人推荐|专利|医生推荐|官方认证|ランキング1位|売上no\.?1|唯一|絶対|必ず|100%|保証|認証|特許|医師推薦|公式)/i, message: '绝对化、认证或背书表达需要来源。' },
-    { type: 'fake_scarcity', regex: /(库存仅剩|只剩\s*\d+|最后\s*\d+|马上售罄|倒计时|限量发售|即将售罄|残りわずか|残り\s*\d+|完売間近|カウントダウン)/i, message: '稀缺或倒计时表达需要实时依据。' },
+    { type: 'fake_scarcity', regex: /(库存|在庫|只剩\s*\d+|最后\s*\d+|马上售罄|倒计时|限量发售|即将售罄|残りわずか|残り\s*\d+|完売間近|カウントダウン|销量|卖出|売れた)/i, message: '库存、销量或稀缺表达需要实时依据。' },
     { type: 'cod_claim', regex: /(货到付款|cash\s*on\s*delivery|\bcod\b|代金引換|後払い)/i, message: 'COD/货到付款需要商品页明确支持。' }
   ];
   const liveWarnings = [];
@@ -270,7 +272,7 @@ function updateModelChip(config = {}) {
     ? (config.endpoint || '服务端配置未完成')
     : `${config.endpoint || '服务端代理'} · 密钥不出浏览器`;
   const label = qs('.model-chip-label', chip);
-  if (label) label.textContent = config.connected === false ? 'MODEL / 未连接' : 'MODEL / 已连接';
+  if (label) label.textContent = config.connected === false ? 'MODEL / 未配置' : 'MODEL / 已配置';
 }
 
 function setModelConfigStatus(message = '', type = '') {
@@ -373,13 +375,13 @@ async function readAvailableModels() {
 async function testModelConfig(saved = false) {
   const button = qs(saved ? '#modelSavedTestBtn' : '#modelTestBtn');
   button.disabled = true;
-  setModelConfigStatus('正在测试连接…');
+  setModelConfigStatus('正在用所选模型测试生成…');
   try {
     const payload = saved ? {} : readModelConfigForm();
     const result = await requestJson('/api/model-config/test', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
     }, 35000);
-    setModelConfigStatus(`连接成功${result.models?.length ? `，读取到 ${result.models.length} 个模型` : ''}。`, 'success');
+    setModelConfigStatus(`模型「${result.model}」生成测试通过。`, 'success');
   } catch (error) {
     setModelConfigStatus(error.message || '连接测试失败', 'error');
   } finally {
@@ -394,7 +396,7 @@ async function requestJson(url, options, timeoutMs) {
     const response = await fetch(url, { ...options, signal: controller.signal });
     let payload;
     try { payload = await response.json(); } catch { payload = {}; }
-    if (!response.ok) throw new Error(payload.error || `请求失败（${response.status}）`);
+    if (!response.ok) throw Object.assign(new Error(payload.error || `请求失败（${response.status}）`), { status: response.status, product: payload.product });
     return payload;
   } finally {
     window.clearTimeout(timeoutId);
@@ -422,6 +424,11 @@ function loadDirection(index) {
   qs('#directionTitle').textContent = data.title;
   qs('#directionDesc').textContent = data.desc;
   qs('#audienceLabel').textContent = data.audience;
+  const firstShot = qs('#firstShot');
+  firstShot.hidden = !state.hasProject || !data.firstShot;
+  qs('span', firstShot).textContent = state.hasProject ? data.firstShot || '' : '';
+  qs('#rewriteForm').hidden = !state.hasProject;
+  if (!state.rewriting) qs('#rewriteStatus').textContent = '';
   if (!state.hasProject) {
     qsa('[data-script]').forEach((field) => { field.value = ''; });
     refreshFullScripts();
@@ -453,6 +460,14 @@ function clearProject() {
   state.product = null;
   state.audit = null;
   state.manualFacts = null;
+  state.generation = null;
+  state.direction = 0;
+  qs('#reviewPanel').hidden = true;
+  qs('#firstShot').hidden = true;
+  qs('#rewriteForm').hidden = true;
+  qs('#rewriteStatus').textContent = '';
+  qs('#diversityNote').hidden = true;
+  qs('#generationStatus').textContent = '尚未生成';
   qs('#factsEditor').hidden = true;
   qs('#productUrl').value = '';
   qs('.product-type').textContent = 'NEW PROJECT · 未解析';
@@ -513,9 +528,14 @@ function applyProductFacts(product) {
     const priceLine = document.createElement('div');
     priceLine.className = 'promotion-price-line';
     if (product.originalPrice && product.originalPrice !== product.price) {
-      priceLine.innerHTML = `原价 <s>${formatPrice(product, product.originalPrice)}</s> · 当前价 <strong>${formatPrice(product, product.price || product.originalPrice)}</strong>`;
-    } else {
-      priceLine.innerHTML = `当前价 <strong>${formatPrice(product, product.price || product.originalPrice)}</strong>`;
+      const original = document.createElement('s');
+      original.textContent = formatPrice(product, product.originalPrice);
+      priceLine.append('原价 ', original, ' · ');
+    }
+    if (product.price) {
+      const current = document.createElement('strong');
+      current.textContent = formatPrice(product, product.price);
+      priceLine.append('当前价 ', current);
     }
     promotion.appendChild(priceLine);
   }
@@ -524,7 +544,7 @@ function applyProductFacts(product) {
       label: `${rule.name || rule.description}${rule.start && rule.end ? `（${rule.start} 至 ${rule.end}）` : ''}`,
       status: rule.status || 'active'
     })),
-    ...(product.promotionHighlights || []).map((label) => ({ label, status: 'highlight' }))
+    ...(product.promotionHighlights || []).filter((line) => !/库存|在庫|售罄|売れた|销量|卖出|售出|残りわずか/i.test(line)).map((label) => ({ label, status: 'highlight' }))
   ];
   promotionItems.filter((item, index, list) => list.findIndex((other) => other.label === item.label) === index).slice(0, 8).forEach(({ label, status }) => {
     const item = document.createElement('span');
@@ -539,7 +559,7 @@ function applyProductFacts(product) {
     item.textContent = `人工补充 · ${manual.promotion}`;
     promotion.appendChild(item);
   }
-  if (!promotion.children.length) promotion.textContent = '商品页促销信息已读取';
+  if (!promotion.children.length) promotion.textContent = '暂未识别到明确促销，请查看商品页核对';
   const source = qs('.source-caption');
   source.replaceChildren();
   const link = document.createElement('a');
@@ -627,82 +647,189 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !qs('#modelConfigModal').hidden) closeModelConfig();
 });
 
-qs('#sourceForm').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const button = qs('#generateBtn');
-  const label = qs('.button-label', button);
-  const url = qs('#productUrl').value.trim();
-  if (!url || !/^https?:\/\//i.test(url)) {
+function currentSettings() {
+  return {
+    market: qs('#marketSelect').value, platform: qs('#platformSelect').value,
+    duration: qs('#durationSelect').value, tone: qs('#toneSelect').value, factGuard: state.guard
+  };
+}
+
+function currentManualFacts() {
+  return state.manualFacts ? { ...state.manualFacts, manual: true } : {};
+}
+
+function setRunControls() {
+  const busy = state.running || state.rewriting;
+  ['generateBtn', 'inspectBtn', 'confirmGenerateBtn', 'resetBtn', 'rewriteBtn'].forEach((id) => { qs(`#${id}`).disabled = busy; });
+  qs('#productUrl').readOnly = state.running;
+}
+
+function showReview(product) {
+  const timestamp = product.observedAt && new Date(product.observedAt);
+  const time = timestamp && Number.isFinite(timestamp.valueOf())
+    ? new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(timestamp)
+    : '';
+  qs('#reviewStatus').textContent = time ? `商品页读取于 ${time}（北京时间），活动以页面当前信息为准。` : '请对照商品来源核对价格和优惠条件。';
+  qs('#reviewPanel').hidden = false;
+}
+
+async function runProductAction(mode) {
+  if (state.running || state.rewriting) return;
+  const rawUrl = qs('#productUrl').value.trim();
+  let url;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error();
+    url = parsed.href;
+  } catch {
     showToast('请先输入有效的商品链接');
     qs('#productUrl').focus();
     return;
   }
-  if (url !== state.product?.url) {
-    clearProject();
-    qs('#productUrl').value = url;
+  if (mode === 'confirm' && state.product?.url !== url) {
+    qs('#reviewPanel').hidden = true;
+    showToast('链接已变更，请重新核对商品资料');
+    return;
   }
-  button.disabled = true;
+  if (mode === 'confirm' && !qs('#factsEditor').hidden) {
+    showToast('请先保存或取消正在编辑的商品资料');
+    return;
+  }
+  if (url !== state.product?.url && url !== state.generation?.url) {
+    clearProject();
+    qs('#productUrl').value = rawUrl;
+  }
+  const label = qs('#generateBtn .button-label');
+  const inspectLabel = qs('#inspectBtn');
+  const confirmLabel = qs('#confirmGenerateBtn');
+  const settings = currentSettings();
+  state.running = true;
+  setRunControls();
   label.textContent = '正在读取商品页…';
-  showToast('先读取商品资料，再生成强转化文案');
-  const settings = {
-    market: qs('#marketSelect').value,
-    platform: qs('#platformSelect').value,
-    duration: qs('#durationSelect').value,
-    tone: qs('#toneSelect').value,
-    factGuard: state.guard
-  };
+  if (mode === 'inspect') inspectLabel.textContent = '正在读取…';
   let generating = false;
   try {
-    try {
-      const inspectPayload = await requestJson('/api/inspect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ productUrl: url })
-      }, 35000);
-      applyProductFacts(inspectPayload.product);
-      showToast('商品资料已读取，正在生成强转化文案');
-    } catch (inspectError) {
-      console.warn('Product inspection failed', inspectError);
-      if (state.guard) throw new Error(`商品页读取失败：${inspectError.message || '无法确认商品事实'}`);
-      showToast('商品页读取失败，已按关闭事实约束模式继续');
+    if (mode !== 'confirm') {
+      try {
+        const { product } = await requestJson('/api/inspect', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ productUrl: url })
+        }, 35000);
+        applyProductFacts(product);
+        if (mode === 'inspect') {
+          showReview(product);
+          qs('#reviewPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          showToast('资料已读取，核对后再生成');
+          return;
+        }
+      } catch (error) {
+        if (mode === 'inspect' || settings.factGuard) throw error;
+        showToast('商品页读取失败，已按关闭事实约束模式继续');
+      }
     }
-    const facts = state.product?.url === url ? {
-      productName: state.manualFacts?.productName || state.product.title,
-      sellingPoints: state.manualFacts?.sellingPoints || state.product.sellingPoints || [],
-      promotion: state.manualFacts?.promotion || '',
-      manual: Boolean(state.manualFacts)
-    } : {};
     generating = true;
-    label.textContent = '正在生成强转化文案…';
-    const modelTimeoutMs = Math.max(90000, ((Number(state.modelConfig?.timeoutSec) || 120) + 5) * 1000);
+    label.textContent = '正在生成文案…';
+    if (mode === 'confirm') confirmLabel.textContent = '正在生成…';
+    const modelTimeoutMs = ((Number(state.modelConfig?.timeoutSec) || 120) + 35) * 1000;
     const payload = await requestJson('/api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ productUrl: url, facts, settings })
+      body: JSON.stringify({
+        productUrl: url, facts: state.product?.url === url ? currentManualFacts() : {}, settings,
+        productRevision: mode === 'confirm' ? state.product.revision : undefined
+      })
     }, modelTimeoutMs);
     const generated = normalizeGeneratedDirections(payload);
-    if (!generated) throw new Error('模型返回格式无法识别');
+    if (!generated) throw new Error('模型返回格式有误，请重试');
     directionData = generated;
     state.hasProject = true;
     state.audit = payload.audit || null;
+    state.generation = { url, settings };
     applyProductFacts(payload.product);
+    if (mode === 'confirm' && payload.product) showReview(payload.product);
+    const notes = Array.isArray(payload.diversityNotes) ? payload.diversityNotes : [];
+    const diversity = qs('#diversityNote');
+    diversity.textContent = notes.length ? `生成时的差异检查：${notes.join(' ')} 可用局部重写调整开场。` : '';
+    diversity.hidden = notes.length === 0;
+    qs('#generationStatus').textContent = `已生成 ${generated.length} 组`;
+    refreshDirectionTabs(settings.tone);
     loadDirection(0);
     qs('#scriptPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
     showToast(`已使用 ${payload.model || '配置模型'} 生成 ${generated.length} 组文案`);
   } catch (error) {
     console.error(error);
+    if (error.status === 409 && error.product) {
+      applyProductFacts(error.product);
+      showReview(error.product);
+      showToast(error.message);
+      return;
+    }
     const message = error.name === 'AbortError'
       ? (generating ? '模型响应超时，请稍后重试' : '商品页读取超时，请稍后重试')
       : (error.message || '请检查服务端配置');
     showToast(`${generating ? '模型调用失败' : '商品资料读取失败'}：${message}`);
   } finally {
-    button.disabled = false;
+    state.running = false;
+    setRunControls();
     label.textContent = '解析并生成';
+    inspectLabel.textContent = '先核对资料';
+    confirmLabel.textContent = '确认资料并生成';
+  }
+}
+
+qs('#sourceForm').addEventListener('submit', (event) => {
+  event.preventDefault();
+  runProductAction('auto');
+});
+qs('#inspectBtn').addEventListener('click', () => runProductAction('inspect'));
+qs('#confirmGenerateBtn').addEventListener('click', () => runProductAction('confirm'));
+qs('#productUrl').addEventListener('input', () => {
+  if (qs('#productUrl').value.trim() !== state.product?.url) qs('#reviewPanel').hidden = true;
+});
+
+qs('#rewriteForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (state.running || state.rewriting || !state.hasProject || !state.generation) return;
+  const index = state.direction;
+  const language = qs('#rewriteLanguage').value;
+  const field = qs('#rewriteField').value;
+  const goal = qs('#rewriteGoal').value;
+  const direction = directionData[index];
+  const original = direction[language][field];
+  const status = qs('#rewriteStatus');
+  state.rewriting = true;
+  setRunControls();
+  status.textContent = '正在重写这一段…';
+  try {
+    const result = await requestJson('/api/rewrite', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        productUrl: state.generation.url, settings: state.generation.settings,
+        facts: currentManualFacts(), direction: direction.title, language, field, goal,
+        context: { ...direction[language] }
+      })
+    }, ((Number(state.modelConfig?.timeoutSec) || 120) + 35) * 1000);
+    if (direction !== directionData[index] || direction[language][field] !== original) {
+      status.textContent = '该段已手动编辑，保留你的修改。';
+      return;
+    }
+    direction[language][field] = result.text;
+    if (state.direction === index) {
+      qs(`[data-script="${language}"][data-key="${field}"]`).value = result.text;
+      refreshFullScripts();
+      refreshAuditUI();
+    }
+    status.textContent = `第 ${index + 1} 组已更新，仅替换所选段落。`;
+  } catch (error) {
+    status.textContent = error.name === 'AbortError' ? '改写超时，原段落已保留。' : error.message;
+  } finally {
+    state.rewriting = false;
+    setRunControls();
   }
 });
 
 qs('#resetBtn').addEventListener('click', () => {
   clearProject();
+  refreshDirectionTabs();
   qs('#productUrl').focus();
   showToast('已准备一个新的项目');
 });
@@ -742,7 +869,7 @@ qs('#durationSelect').addEventListener('change', (event) => {
 
 ['marketSelect', 'platformSelect', 'toneSelect'].forEach((id) => {
   qs(`#${id}`).addEventListener('change', (event) => {
-    if (id === 'toneSelect') refreshDirectionTabs(event.target.value);
+    if (id === 'toneSelect' && !state.hasProject) refreshDirectionTabs(event.target.value);
     showToast(`已更新${event.target.options[event.target.selectedIndex].text}`);
   });
 });

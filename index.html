@@ -48,6 +48,7 @@
                 <span class="url-icon">↗</span>
                 <input id="productUrl" name="productUrl" type="url" value="" placeholder="粘贴商品详情页链接，例如 https://..." autocomplete="off" />
               </div>
+              <button class="outline-button inspect-button" id="inspectBtn" type="button">先核对资料</button>
               <button class="primary-button" id="generateBtn" type="submit">
                 <span class="button-label">解析并生成</span>
                 <span class="button-arrow">→</span>
@@ -93,6 +94,14 @@
               <label>促销补充说明<textarea id="editPromotion" rows="3" maxlength="500" placeholder="仅填写已核实的优惠条件"></textarea></label>
               <div class="facts-editor-actions"><button type="button" class="outline-button" id="cancelFactsBtn">取消</button><button type="submit" class="outline-button facts-save">保存资料</button></div>
             </form>
+            <div id="reviewPanel" class="review-panel" hidden>
+              <div>
+                <strong>核对后再生成</strong>
+                <p id="reviewStatus"></p>
+                <p>可先补充卖点和优惠门槛。库存及销量等动态数据默认不入稿。</p>
+              </div>
+              <button id="confirmGenerateBtn" class="outline-button" type="button">确认资料并生成</button>
+            </div>
           </article>
 
           <aside class="settings-card panel-card">
@@ -100,7 +109,7 @@
             <div class="model-chip" id="modelChip">
               <div class="model-chip-mark">✦</div>
               <div>
-                <span class="model-chip-label">MODEL / 已连接</span>
+                <span class="model-chip-label">MODEL / 加载配置</span>
                 <strong id="modelName">deepseek-v4.1-flash</strong>
                 <small id="modelEndpoint">本地代理 · 密钥不出浏览器</small>
               </div>
@@ -159,7 +168,7 @@
               <h2>选择一个方向，开始打磨。</h2>
             </div>
             <div class="section-actions">
-              <span class="generation-time"><span class="pulse"></span> 已于刚刚生成</span>
+              <span class="generation-time"><span class="pulse"></span> <span id="generationStatus">尚未生成</span></span>
               <button class="outline-button" id="copyAllBtn" type="button">复制当前稿 <span>□</span></button>
             </div>
           </div>
@@ -171,6 +180,7 @@
             <button class="direction-tab" role="tab" aria-selected="false" data-direction="3" type="button"><span class="tab-number">04</span><span>场景冲突</span><small>代入痛点</small></button>
             <button class="direction-tab" role="tab" aria-selected="false" data-direction="4" type="button"><span class="tab-number">05</span><span>价格反杀</span><small>优惠先说</small></button>
           </div>
+          <p id="diversityNote" class="diversity-note" role="status" hidden></p>
 
           <div class="script-panel panel-card" id="scriptPanel">
             <div class="script-panel-head">
@@ -178,6 +188,7 @@
                 <div class="script-eyebrow"><span class="live-dot"></span> DIRECTION <span id="directionCode">01</span></div>
                 <h3 id="directionTitle">种草安利型</h3>
                 <p id="directionDesc">适合第一触达，让用户先感受到“穿上之后的变化”。</p>
+                <p id="firstShot" class="first-shot" hidden><strong>首镜建议</strong> <span></span></p>
               </div>
               <div class="script-meta">
                 <span class="duration-pill">约 <strong id="durationLabel">45</strong> 秒</span>
@@ -185,6 +196,20 @@
                 <span class="quality-badge is-pending" id="qualityBadge"><span class="quality-dot"></span><span id="qualityLabel">待审核</span></span>
               </div>
             </div>
+
+            <form id="rewriteForm" class="rewrite-toolbar" hidden>
+              <strong>局部重写</strong>
+              <label><span>语言</span><select id="rewriteLanguage"><option value="cn">中文</option><option value="jp">日语</option></select></label>
+              <label><span>段落</span><select id="rewriteField">
+                <option value="hook">开场钩子</option><option value="pain">痛点 / 需求</option><option value="intro">产品介绍</option>
+                <option value="proof">效果 / 依据</option><option value="promotion">促销信息</option><option value="cta">行动号召</option>
+              </select></label>
+              <label><span>目标</span><select id="rewriteGoal">
+                <option value="specific">更具体</option><option value="conversational">更口语</option><option value="concise">更简洁</option>
+              </select></label>
+              <button id="rewriteBtn" class="outline-button" type="submit">重写这一段</button>
+              <span id="rewriteStatus" class="rewrite-status" role="status"></span>
+            </form>
 
             <div class="language-grid">
               <article class="language-column">
